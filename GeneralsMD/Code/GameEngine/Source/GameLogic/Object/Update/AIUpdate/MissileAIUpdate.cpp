@@ -28,6 +28,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/GameAudio.h"
 #include "Common/Thing.h"
 #include "Common/ThingTemplate.h"
 #include "Common/RandomValue.h"
@@ -140,6 +141,8 @@ void MissileAIUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "BallisticDiveFXInterval",	INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveFXInterval ) },
 		// Hypersonic @feature split warhead (Generals Hypersonic D-062)
 		{ "BallisticAirburstHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticAirburstHeight ) },
+		// Hypersonic @feature dive sound (Generals Hypersonic D-063)
+		{ "BallisticDiveSound",				INI::parseAudioEventRTS,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveSound ) },
     { nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -204,6 +207,7 @@ void MissileAIUpdate::onDelete()
 	// we can't do anything else with it since we're being deleted
 	//
 	m_exhaustID = INVALID_PARTICLE_SYSTEM_ID;
+	stopBallisticDiveSound();	// Hypersonic @feature (D-063): shot down or removed
 }
 
 
@@ -470,6 +474,7 @@ void MissileAIUpdate::detonate()
 void MissileAIUpdate::detonateAt(const Coord3D *pos)
 {
 	Object* obj = getObject();
+	stopBallisticDiveSound();	// Hypersonic @feature (D-063): the dive sound ends at the detonation
 
 	if (m_detonationWeaponTmpl)
 	{
@@ -1045,12 +1050,40 @@ void MissileAIUpdate::updateBallisticDive()
 	}
 
 	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+
+	// Hypersonic @feature dive sound (D-063): each diving missile carries its own BallisticDiveSound, attached to it, and
+	// its flight loop (the drawable's ambient sound) falls silent. A sound culled because the listener was too far is
+	// started again every half second while the dive lasts. Client audio only: nothing in the logic reads it.
+	if (diving && TheAudio != nullptr && d->m_ballisticDiveSound.getEventName().isNotEmpty())
+	{
+		Drawable* ambientDraw = obj->getDrawable();
+		if (ambientDraw != nullptr && ambientDraw->getAmbientSoundEnabled())
+			ambientDraw->enableAmbientSound(FALSE);
+		const Bool started = m_diveSound.getEventName().isNotEmpty();
+		if (!started || (TheGameLogic->getFrame() % (LOGICFRAMES_PER_SECOND / 2) == 0 && !m_diveSound.isCurrentlyPlaying()))
+		{
+			m_diveSound = d->m_ballisticDiveSound;
+			m_diveSound.setObjectID(obj->getID());
+			m_diveSound.setPlayingHandle(TheAudio->addAudioEvent(&m_diveSound));
+		}
+	}
+
 	if (diving && d->m_ballisticDiveFX != nullptr)
 	{
 		const UnsignedInt interval = max((UnsignedInt)1, d->m_ballisticDiveFXInterval);
 		if (TheGameLogic->getFrame() % interval == 0)
 			FXList::doFXObj(d->m_ballisticDiveFX, obj);
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature dive sound (D-063): stop this missile's dive sound (detonation, removal).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::stopBallisticDiveSound()
+{
+	if (TheAudio != nullptr && m_diveSound.getEventName().isNotEmpty())
+		TheAudio->killAudioEventImmediately(m_diveSound.getPlayingHandle());
+	m_diveSound.setEventName(AsciiString::TheEmptyString);
 }
 
 //-------------------------------------------------------------------------------------------------

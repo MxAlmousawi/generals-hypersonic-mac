@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "Common/AudioEventRTS.h"
 #include "Common/GameType.h"
 #include "Common/GlobalData.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -82,6 +83,10 @@ public:
 	// above its aim point, it detonates in the air with its weapon aimed at the aim point (a cluster weapon releases its
 	// warheads from here). More than the apex height = at the apex. 0 = it detonates on the aim point.
 	Real						m_ballisticAirburstHeight;
+	// Hypersonic @feature dive sound (Generals Hypersonic D-063): a sound attached to the missile from the start of its
+	// dive (FREEFALL) to its detonation or removal, one per missile; while it is set the drawable's ambient sound (the
+	// flight loop) is switched off in the dive. Empty = none.
+	AudioEventRTS		m_ballisticDiveSound;
 	MissileAIUpdateModuleData();
 
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -185,6 +190,7 @@ private:
 	Real									m_climbHeight;						///< climb: height of the vertical segment
 	Real									m_pitchRadius;						///< pitch-over: radius of its circle (in the arc's vertical plane)
 	Real									m_pitchLength;						///< pitch-over: length along the circle (0 = none)
+	AudioEventRTS					m_diveSound;							///< Hypersonic @feature (D-063) client audio only, not saved (restarted while diving)
 
 	void doPrelaunchState();
 	void doLaunchState();
@@ -202,6 +208,7 @@ private:
 	Real advanceBallisticArc(Real progress, Real dist) const;
 	void getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const;
 	void updateBallisticDive();										///< Hypersonic @feature realistic flight (D-060)
+	void stopBallisticDiveSound();										///< Hypersonic @feature dive sound (D-063)
 	Real nextBallisticSpeed(Real speed) const;
 	void getPitchOverPoint(Real dist, Coord3D *pos, Vector3 *tangent) const;
 	void getBallisticFlightPoint(const BallisticFlight &f, Coord3D *pos, Vector3 *tangent) const;

@@ -1545,6 +1545,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		}
 
 		const Coord3D* damagePos = getDamageDealtAtSelfPosition() ? sourcePos : victimPos;
+		// Hypersonic @bugfix split warhead (D-062): the split launches its warheads from the bursting carrier, so it must
+		// happen now, while the carrier exists; a delayed split (apex far from the aim point) found no carrier and fell
+		// back to the D-048 ground bomblets.
+		if (isClusterWeapon() && m_clusterWeapon->getProjectileTemplate() != nullptr)
+			delayInFrames = 0.0f;
 		if (delayInFrames < 1.0f)
 		{
 			// go ahead and do it now
