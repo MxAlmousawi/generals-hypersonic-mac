@@ -1300,6 +1300,14 @@ static void doCountSpecialPowersReady( Object *obj, void *userData )
 			SpecialPowerModuleInterface *spmInterface = obj->findSpecialPowerModuleInterface( info->spType );
 			if( spmInterface && !spmInterface->isScriptOnly() )
 			{
+				// Hypersonic @feature Launch facilities (D-039): count the loaded munitions, not the facilities.
+				Int stackCount = spmInterface->getShortcutReadyCount();
+				if( stackCount >= 0 )
+				{
+					if( !obj->isDisabled() )
+						info->numReady += stackCount;
+					return;
+				}
 
 	      if( spmInterface->getSpecialPowerTemplate()->isSharedNSync() && info->numReady == 1 )
 				{
@@ -3363,6 +3371,26 @@ void Player::expressSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, Un
 
 
 
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Launch gap timers (D-039): the shared ready frame of a power, if this player has one.
+// Unlike getOrStartSpecialPowerReadyFrame it never adds a timer, so the client may call it.
+Bool Player::findSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt *frame ) const
+{
+	if( temp == nullptr )
+		return FALSE;
+
+	for( SpecialPowerReadyTimerList::const_iterator it = m_specialPowerReadyTimerList.begin(); it != m_specialPowerReadyTimerList.end(); ++it )
+	{
+		if( it->m_templateID == temp->getID() )
+		{
+			if( frame )
+				*frame = it->m_readyFrame;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
 
 //-------------------------------------------------------------------------------------------------
 UnsignedInt Player::getOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *temp)

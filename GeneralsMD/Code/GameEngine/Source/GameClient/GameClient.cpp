@@ -30,6 +30,7 @@
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "GameClient/GameClient.h"
+#include "GameLogic/HypersonicScenario.h"
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/ActionManager.h"
@@ -525,6 +526,10 @@ void GameClient::update()
 	GameMessage *frameMsg = TheMessageStream->appendMessage( GameMessage::MSG_FRAME_TICK );
 	frameMsg->appendTimestampArgument( getFrame() );
 
+	// Hypersonic @feature (D-049) dev test harness: camera, screenshots, quit
+	if (TheHypersonicScenario)
+		TheHypersonicScenario->clientUpdate();
+
 	// Update intro
 	if (m_intro != nullptr)
 	{
@@ -534,6 +539,13 @@ void GameClient::update()
 		{
 			delete m_intro;
 			m_intro = nullptr;
+
+			// Hypersonic @feature (D-049) the dev test harness starts its skirmish instead of the shell
+			if (TheGlobalData->m_hypersonicScenario.isNotEmpty() && TheHypersonicScenario == nullptr)
+			{
+				TheHypersonicScenario = NEW HypersonicScenario;
+				TheHypersonicScenario->startGame();
+			}
 
 			TheShell->showShellMap(TRUE);
 			TheShell->showShell();

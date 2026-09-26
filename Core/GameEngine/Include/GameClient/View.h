@@ -270,7 +270,7 @@ public:
 	virtual Bool isMouseLocked() { return m_mouseLocked; }														///< is the mouse input locked to the tactical view?
 
 	/// Add an impulse force to shake the camera
-	virtual void shake( const Coord3D *epicenter, CameraShakeType shakeType ) { };
+	virtual void shake( const Coord3D *epicenter, CameraShakeType shakeType, Real intensityScale = 1.0f ) { };	///< Hypersonic (D-060) intensityScale
 
 	virtual Real getFXPitch() const { return 1.0f; }					///< returns the FX pitch angle
 	virtual void forceCameraAreaConstraintRecalc() {}

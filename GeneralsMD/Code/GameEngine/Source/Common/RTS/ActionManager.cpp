@@ -1557,6 +1557,18 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 				//Don't allow "damaging" special powers in shrouded areas, but Fogged are okay.
 				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
 
+			// Hypersonic @feature Launch facility strikes (D-039) target like a stock superweapon, and not inside a
+			// missile's minimum range from its launcher (D-040).
+			case SPECIAL_MUNITION_LAUNCH_1:
+			case SPECIAL_MUNITION_LAUNCH_2:
+			case SPECIAL_MUNITION_LAUNCH_3:
+			case SPECIAL_MUNITION_LAUNCH_4:
+			case SPECIAL_MUNITION_LAUNCH_5:
+			case SPECIAL_MUNITION_LAUNCH_6:
+				if( !mod->isValidTargetLocation( loc ) )
+					return FALSE;
+				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
+
 			case SPECIAL_SPY_SATELLITE:
 			case SPECIAL_RADAR_VAN_SCAN:
 			case SPECIAL_SPY_DRONE:

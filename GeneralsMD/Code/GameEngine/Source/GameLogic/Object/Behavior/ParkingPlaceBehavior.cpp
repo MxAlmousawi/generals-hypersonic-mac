@@ -244,6 +244,25 @@ Int ParkingPlaceBehavior::getSpaceIndex( ObjectID id ) const
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Launch facilities (D-039): the object in a space (pad), or INVALID_ID when the
+// space is empty, only reserved for an exit, or holds a dead object.
+// note: called from client, so MUST NOT modify self in any way, or desyncs will occur
+ObjectID ParkingPlaceBehavior::getSpaceOccupant( Int index ) const
+{
+	if (!m_gotInfo || index < 0 || index >= (Int)m_spaces.size())
+		return INVALID_ID;
+
+	ObjectID id = m_spaces[index].m_objectInSpace;
+	if (id != INVALID_ID)
+	{
+		const Object* obj = TheGameLogic->findObjectByID(id);
+		if (obj == nullptr || obj->isEffectivelyDead())
+			return INVALID_ID;
+	}
+	return id;
+}
+
+//-------------------------------------------------------------------------------------------------
 ParkingPlaceBehavior::ParkingPlaceInfo* ParkingPlaceBehavior::findPPI(ObjectID id)
 {
 	DEBUG_ASSERTCRASH(id != INVALID_ID, ("call findEmptyPPI instead"));

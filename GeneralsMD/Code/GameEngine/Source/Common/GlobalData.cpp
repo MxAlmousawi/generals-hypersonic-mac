@@ -992,6 +992,8 @@ GlobalData::GlobalData()
 
 	m_buildMapCache = FALSE;
 	m_initialFile.clear();
+	m_hypersonicScenario.clear();	// Hypersonic @feature (D-049)
+	m_hypersonicScenarioOutput.clear();
 	m_pendingFile.clear();
 
 	m_simulateReplays.clear();

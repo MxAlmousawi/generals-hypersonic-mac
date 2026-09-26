@@ -53,6 +53,10 @@ public:
 	Real m_secondHeight;				///< And the second, this.
 	Real m_firstPercentIndent;	///< The first point will be this percent along the target line
 	Real m_secondPercentIndent;	///< And the second, this.
+	// Hypersonic @feature (Generals Hypersonic D-062): instead of the Bezier curve, a ballistic drop from the start to the
+	// end: level at the start, then falling like a thrown body (horizontal progress even in time, height falling with the
+	// square of the time), in the vertical plane through both points (a straight line seen from above).
+	Bool m_ballisticDrop;
 	UnsignedInt m_maxLifespan;
 	Bool m_tumbleRandomly;
 	Bool m_orientToFlightPath;
@@ -94,6 +98,7 @@ public:
 	virtual ObjectID projectileGetLauncherID() const override { return m_launcherID; }
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) override {}
 	virtual void projectileNowJammed() override {}
+	virtual void projectileSetFlightFrames(UnsignedInt frames) override;	///< Hypersonic @feature (D-062)
 
 protected:
 

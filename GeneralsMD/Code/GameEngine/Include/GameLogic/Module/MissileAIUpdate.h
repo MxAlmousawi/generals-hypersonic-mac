@@ -61,6 +61,27 @@ public:
 	Real						m_lockDistance;				///< If I get this close to my target, guaranteed hit.
 	Bool						m_detonateCallsKill;			///< if true, kill() will be called, instead of KILL_SELF state, which calls destroy.
   Int             m_killSelfDelay;      ///< If I have detonated and entered the KILL-SELF state, how ling do I wait before I Kill/destroy self?
+	// Hypersonic @feature ballistic arc (Generals Hypersonic D-042): a position shot flies a ballistic arc whose apex
+	// is this fraction of the launch-to-target distance, clamped to [min, max] (max 0 = no limit). 0 = stock flight.
+	Real						m_ballisticApexRatio;
+	Real						m_ballisticApexMin;
+	Real						m_ballisticApexMax;
+	// Hypersonic @feature vertical launch (Generals Hypersonic D-051): an arc missile fired from a standing launcher first
+	// climbs straight up for this long, then pitches over into its arc for about the second time. 0 = the arc starts at once.
+	UnsignedInt			m_ballisticClimbFrames;
+	UnsignedInt			m_ballisticPitchFrames;
+	// Hypersonic @feature realistic flight (Generals Hypersonic D-060): the apex moves this fraction later along the arc
+	// (the climb is flatter, the terminal dive steeper); below BallisticLiftOffSpeed the motor's acceleration is scaled by
+	// speed / that speed (slow lift-off from the launcher); while diving (past the apex) the missile has the FREEFALL model
+	// condition and plays BallisticDiveFX every BallisticDiveFXInterval. All 0 / none = D-042/D-051 behaviour.
+	Real						m_ballisticApexShift;
+	Real						m_ballisticLiftOffSpeed;
+	const FXList*		m_ballisticDiveFX;
+	UnsignedInt			m_ballisticDiveFXInterval;
+	// Hypersonic @feature split warhead (Generals Hypersonic D-062): past the apex, once the missile is at most this high
+	// above its aim point, it detonates in the air with its weapon aimed at the aim point (a cluster weapon releases its
+	// warheads from here). More than the apex height = at the apex. 0 = it detonates on the aim point.
+	Real						m_ballisticAirburstHeight;
 	MissileAIUpdateModuleData();
 
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -102,10 +123,34 @@ public:
 	virtual UpdateSleepTime update() override;
 	virtual void onDelete() override;
 
+	// Hypersonic @feature ballistic arc (D-042): lets the SAM lead solver (WeaponTemplate::solveLeadIntercept) predict
+	// the missile along its arc with the same steps the missile flies.
+	virtual const MissileAIUpdate* getMissileAIUpdate() const override { return this; }
+	Bool isOnBallisticArc() const { return m_isBallistic && m_state >= LAUNCH && m_state <= ATTACK; }
+	// Hypersonic @feature vertical launch (D-051): the flight path is a vertical climb, a pitch-over curve, then the arc.
+	enum BallisticSegment	// Stored in save file, don't renumber.
+	{
+		BALLISTIC_CLIMB = 0,	///< param = height climbed above the launch point
+		BALLISTIC_PITCH = 1,	///< param = distance flown along the pitch-over circle
+		BALLISTIC_ARC		= 2		///< param = horizontal fraction of the arc flown, 0..1
+	};
+	struct BallisticFlight
+	{
+		Int		segment;
+		Real	param;
+		Real	speed;	///< dist/frame
+	};
+	void getBallisticFlight( BallisticFlight *f ) const { f->segment = m_arcSegment; f->param = m_arcProgress; f->speed = m_arcSpeed; }
+	Bool stepBallisticFlight( BallisticFlight *f, Coord3D *pos ) const;	///< one logic frame on; FALSE once it has arrived
+	// Hypersonic @fix (D-048): the missile is placed on its arc directly, so its physics velocity is zero; this is its
+	// true motion (the step it flies in the coming frame, per frame) for the SAM lead solver and the proximity fuse.
+	void getBallisticVelocity( Coord3D *vel ) const;
+
 
 protected:
 
 	void detonate();
+	void detonateAt(const Coord3D *pos);	///< Hypersonic @feature (D-062) the weapon detonates at 'pos', the missile stays where it is
 
 private:
 
@@ -128,6 +173,18 @@ private:
 	Bool									m_isArmed;								///< if true, missile will explode on contact
 	Bool									m_noDamage;								///< if true, missile will not cause damage when it detonates. (Used for flares).
 	Bool									m_isJammed;								///< No target, just shooting at a scattered position
+	Bool									m_isLeadIntercept;				///< Hypersonic @feature SAM lead pursuit of m_victimID (D-038)
+	Bool									m_isBallistic;						///< Hypersonic @feature flying a ballistic arc (D-042)
+	Coord3D								m_arcStart;								///< arc: launch point
+	Coord3D								m_arcEnd;									///< arc: aim point
+	Real									m_arcApexZ;								///< arc: apex height (world z)
+	Real									m_arcProgress;						///< arc: horizontal fraction flown, 0..1
+	Real									m_arcSpeed;								///< arc: current speed (dist/frame)
+	Int										m_arcSegment;							///< Hypersonic @feature vertical launch (D-051): BallisticSegment
+	Coord3D								m_climbStart;							///< climb: launch point (the arc starts where the pitch-over ends)
+	Real									m_climbHeight;						///< climb: height of the vertical segment
+	Real									m_pitchRadius;						///< pitch-over: radius of its circle (in the arc's vertical plane)
+	Real									m_pitchLength;						///< pitch-over: length along the circle (0 = none)
 
 	void doPrelaunchState();
 	void doLaunchState();
@@ -136,6 +193,19 @@ private:
 	void doKillState();
 	void doKillSelfState();
 	void doDeadState();
+	void doLeadInterceptState(Bool turnOK);				///< Hypersonic @feature SAM lead pursuit (D-038)
+	Bool isLeadInterceptFuseTriggered(const Object *victim) const;
+	void moveToLeadInterceptPoint(const Coord3D *aim, Bool newMove);
+	void startBallisticArc(const Coord3D *target);	///< Hypersonic @feature ballistic arc (D-042)
+	void doBallisticFlightState(Bool advance);
+	void getBallisticArcPoint(Real progress, Coord3D *pos, Vector3 *tangent) const;
+	Real advanceBallisticArc(Real progress, Real dist) const;
+	void getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const;
+	void updateBallisticDive();										///< Hypersonic @feature realistic flight (D-060)
+	Real nextBallisticSpeed(Real speed) const;
+	void getPitchOverPoint(Real dist, Coord3D *pos, Vector3 *tangent) const;
+	void getBallisticFlightPoint(const BallisticFlight &f, Coord3D *pos, Vector3 *tangent) const;
+	void orientBallistic(Vector3 *dir) const;
 
 	void airborneTargetGone();											///< My airborne target has died, so I have to do something cool to make up for that
 

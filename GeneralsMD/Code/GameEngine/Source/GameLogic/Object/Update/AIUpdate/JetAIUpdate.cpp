@@ -1821,6 +1821,7 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 	m_lockonFreq = 0.5;
 	m_lockonAngleSpin = 720;
 	m_returnToBaseIdleTime = 0;
+	m_returnWhenVictimDies = true;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1849,6 +1850,7 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 		{ "LockonAngleSpin",							INI::parseAngleReal, nullptr, offsetof( JetAIUpdateModuleData, m_lockonAngleSpin ) },
 		{ "LockonBlinky",									INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_lockonBlinky ) },
 		{ "ReturnToBaseIdleTime",					INI::parseDurationUnsignedInt, nullptr, offsetof( JetAIUpdateModuleData, m_returnToBaseIdleTime ) },
+		{ "ReturnWhenVictimDies",					INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_returnWhenVictimDies ) },	// Hypersonic @feature (D-039)
 		{ nullptr, nullptr, nullptr, 0 }
 	};
   p.add(dataFieldParse);
@@ -2511,7 +2513,8 @@ void JetAIUpdate::doLandingCommand(Object *airfield, CommandSourceType cmdSource
 //----------------------------------------------------------------------------------------
 void JetAIUpdate::notifyVictimIsDead()
 {
-	if (getJetAIUpdateModuleData()->m_needsRunway)
+	// Hypersonic @feature Kamikaze drones (D-039) may loiter instead: ReturnWhenVictimDies = No.
+	if (getJetAIUpdateModuleData()->m_needsRunway && getJetAIUpdateModuleData()->m_returnWhenVictimDies)
 		m_returnToBaseFrame = TheGameLogic->getFrame();
 }
 
@@ -2726,6 +2729,41 @@ AICommandType JetAIUpdate::friend_getPendingCommandType() const
 void JetAIUpdate::friend_purgePendingCommand()
 {
 	setFlag(HAS_PENDING_COMMAND, false);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Aiming launchers (D-039): while a parked jet waits to take off with an attack or
+// move order, where that order points. Read by the client to turn a launcher: const, no side effects.
+Bool JetAIUpdate::friend_getPendingCommandTarget( Coord3D *pos ) const
+{
+	if( !getFlag( HAS_PENDING_COMMAND ) || pos == nullptr )
+		return FALSE;
+
+	switch( m_mostRecentCommand.getCommandType() )
+	{
+		case AICMD_ATTACK_OBJECT:
+		case AICMD_FORCE_ATTACK_OBJECT:
+		case AICMD_MOVE_TO_OBJECT:
+		case AICMD_GUARD_OBJECT:
+		{
+			const Object *target = TheGameLogic->findObjectByID( m_mostRecentCommand.getObjectID() );
+			if( target == nullptr )
+				return FALSE;
+			*pos = *target->getPosition();
+			return TRUE;
+		}
+
+		case AICMD_ATTACK_POSITION:
+		case AICMD_ATTACKMOVE_TO_POSITION:
+		case AICMD_MOVE_TO_POSITION:
+		case AICMD_GUARD_POSITION:
+		case AICMD_ATTACK_AREA:
+			*pos = *m_mostRecentCommand.getPosition();
+			return TRUE;
+
+		default:
+			return FALSE;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

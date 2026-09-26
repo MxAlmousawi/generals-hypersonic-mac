@@ -129,6 +129,14 @@ const char* const SpecialPowerMaskType::s_bitNameList[] =
 
 	"SPECIAL_BATTLESHIP_BOMBARDMENT",
 
+	// Hypersonic @feature (D-039)
+	"SPECIAL_MUNITION_LAUNCH_1",
+	"SPECIAL_MUNITION_LAUNCH_2",
+	"SPECIAL_MUNITION_LAUNCH_3",
+	"SPECIAL_MUNITION_LAUNCH_4",
+	"SPECIAL_MUNITION_LAUNCH_5",
+	"SPECIAL_MUNITION_LAUNCH_6",
+
 	nullptr
 };
 static_assert(ARRAY_SIZE(SpecialPowerMaskType::s_bitNameList) == SpecialPowerMaskType::NumBits + 1, "Incorrect array size");

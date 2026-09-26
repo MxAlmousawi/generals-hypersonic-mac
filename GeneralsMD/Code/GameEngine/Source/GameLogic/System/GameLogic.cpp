@@ -84,6 +84,7 @@
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -2047,7 +2048,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 
 
-				placeNetworkBuildingsForPlayer(i, slot, player, pt);
+				// Hypersonic @feature (D-049) the dev test harness places its own objects
+				if (TheHypersonicScenario == nullptr)
+					placeNetworkBuildingsForPlayer(i, slot, player, pt);
 			}
 
 			updateLoadProgress(progressCount++);
@@ -2403,6 +2406,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
       drawable = drawable->getNextDrawable();
     }
   }
+
+	// Hypersonic @feature (D-049) dev test harness: its players, scripts and setup
+	if (TheHypersonicScenario && !loadingSaveGame)
+		TheHypersonicScenario->onGameStarted();
 
 	//ReAllows quit menu to work during loading scene
 	//setGameLoading(FALSE);
@@ -3914,7 +3921,9 @@ void GameLogic::update()
 
 	TheWeaponStore->UPDATE();
 	TheLocomotorStore->UPDATE();
-	TheVictoryConditions->UPDATE();
+	// Hypersonic @feature (D-049) no victory or defeat in a dev test scenario
+	if (TheHypersonicScenario == nullptr)
+		TheVictoryConditions->UPDATE();
 
 	{
 		//Handle disabled statii (and re-enable objects once frame matches)
@@ -3930,6 +3939,10 @@ void GameLogic::update()
 
 
 
+
+	// Hypersonic @feature (D-049) dev test harness: timed commands and log
+	if (TheHypersonicScenario && !m_startNewGame)
+		TheHypersonicScenario->logicUpdate();
 
 	// increment world time
 	if (!m_startNewGame)

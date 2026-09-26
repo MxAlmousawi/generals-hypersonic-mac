@@ -151,6 +151,8 @@ public:
 	virtual Bool calcBestParkingAssignment( ObjectID id, Coord3D *pos, Int *oldIndex = nullptr, Int *newIndex = nullptr ) override { return FALSE; }
 	virtual const std::vector<Coord3D>* getTaxiLocations( ObjectID id ) const override { return nullptr; }
 	virtual const std::vector<Coord3D>* getCreationLocations( ObjectID id ) const override { return nullptr; }
+	virtual Int getSpaceCount() const override { return m_gotInfo ? (Int)m_spaces.size() : 0; }	// Hypersonic @feature (D-039)
+	virtual ObjectID getSpaceOccupant( Int index ) const override;	// Hypersonic @feature (D-039)
 
 private:
 

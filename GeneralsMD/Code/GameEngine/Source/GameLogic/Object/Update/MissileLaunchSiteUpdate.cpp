@@ -1,0 +1,804 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 Generals Hypersonic
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: MissileLaunchSiteUpdate.cpp ////////////////////////////////////////////////////////////
+// Desc:   Hypersonic @feature Ballistic Missile Facility launch sites (see MissileLaunchSiteUpdate.h).
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+// INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+
+#include "Common/Money.h"
+#include "Common/Player.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
+#include "Common/Xfer.h"
+#include "GameLogic/HypersonicScenario.h"
+#include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"
+#include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/Object.h"
+#include "GameLogic/TerrainLogic.h"
+#include "GameLogic/Weapon.h"
+#include "GameLogic/WeaponSet.h"
+
+// how often a computer player's facility considers buying a missile
+static const UnsignedInt RESTOCK_CHECK_FRAMES = LOGICFRAMES_PER_SECOND * 2;
+// the erecting TEL's turret aims at a point this far ahead of it (inside the minimum range, so it never fires by itself)
+static const Real ERECT_AIM_DISTANCE = 30.0f;
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+MissileLaunchSiteUpdateModuleData::MissileLaunchSiteUpdateModuleData()
+{
+	m_capacity = 0;
+	m_siteCount = 0;
+	m_exitFrames = 0;
+	m_prepareFrames = 0;
+	m_launchFrames = 0;
+	m_returnFrames = 0;
+	m_loadFrames = 0;
+	m_regenerateFrames = 0;
+	m_launchGapFrames = 0;
+	m_computerRestockReserve = -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Munition = <stored object> <launcher object>
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdateModuleData::parseMunition( INI *ini, void *instance, void * /*store*/, const void * /*userData*/ )
+{
+	MissileLaunchSiteUpdateModuleData *self = (MissileLaunchSiteUpdateModuleData *)instance;
+	const char *munition = ini->getNextToken();
+	const char *launcher = ini->getNextToken();
+	self->m_munitionNames.push_back( AsciiString( munition ) );
+	self->m_launcherNames.push_back( AsciiString( launcher ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
+{
+	UpdateModuleData::buildFieldParse( p );
+
+	static const FieldParse dataFieldParse[] =
+	{
+		{ "Capacity",								INI::parseInt,									nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_capacity ) },
+		{ "Munition",								parseMunition,									nullptr, 0 },
+		{ "LaunchSites",						INI::parseInt,									nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_siteCount ) },
+		{ "ExitBone",								INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_exitBone ) },
+		{ "PadBone",								INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_padBone ) },
+		{ "ExitTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_exitFrames ) },
+		{ "PrepareTime",						INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_prepareFrames ) },
+		{ "LaunchTime",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchFrames ) },
+		{ "ReturnTime",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_returnFrames ) },
+		{ "LoadTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_loadFrames ) },
+		{ "RegenerateTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_regenerateFrames ) },
+		{ "LaunchGap",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchGapFrames ) },
+		{ "ComputerRestockReserve",	INI::parseInt,									nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_computerRestockReserve ) },
+		{ nullptr, nullptr, nullptr, 0 }
+	};
+
+	p.add(dataFieldParse);
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData* moduleData ) : UpdateModule( thing, moduleData )
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	for( size_t i = 0; i < data->m_munitionNames.size(); ++i )
+	{
+		const ThingTemplate *munition = TheThingFactory->findTemplate( data->m_munitionNames[i] );
+		const ThingTemplate *launcher = TheThingFactory->findTemplate( data->m_launcherNames[i] );
+		DEBUG_ASSERTCRASH( munition != nullptr && launcher != nullptr, ("MissileLaunchSiteUpdate: unknown Munition '%s %s'",
+			data->m_munitionNames[i].str(), data->m_launcherNames[i].str()) );
+		if( munition != nullptr && launcher != nullptr )
+		{
+			m_munitions.push_back( munition );
+			m_launchers.push_back( launcher );
+		}
+	}
+
+	Site empty;
+	empty.m_state = SITE_EMPTY;
+	empty.m_phase = PHASE_EXIT;
+	empty.m_munition = nullptr;
+	empty.m_framesLeft = 0;
+	empty.m_launcherID = INVALID_ID;
+	empty.m_targetID = INVALID_ID;
+	empty.m_targetPos.zero();
+	for( Int s = 0; s < data->m_siteCount; ++s )
+		m_sites.push_back( empty );
+
+	m_nextLaunchFrame = 0;
+	m_nextRestockFrame = 0;
+	m_restockIndex = 0;
+
+	// nothing to do until a purchase completes (addMunition wakes us); a computer owner restocks from update
+	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+MissileLaunchSiteUpdate::~MissileLaunchSiteUpdate()
+{
+}
+
+//-------------------------------------------------------------------------------------------------
+Int MissileLaunchSiteUpdate::findMunitionIndex( const ThingTemplate *munition ) const
+{
+	if( munition == nullptr )
+		return -1;
+	for( size_t i = 0; i < m_munitions.size(); ++i )
+	{
+		if( munition->isEquivalentTo( m_munitions[i] ) )
+			return (Int)i;
+	}
+	return -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The weapon the launcher object fires: the PRIMARY weapon of its first weapon set.
+//-------------------------------------------------------------------------------------------------
+const WeaponTemplate *MissileLaunchSiteUpdate::getLaunchWeapon( Int munitionIndex ) const
+{
+	if( munitionIndex < 0 || munitionIndex >= (Int)m_launchers.size() )
+		return nullptr;
+	const WeaponTemplateSetVector &sets = m_launchers[munitionIndex]->getWeaponTemplateSets();
+	return sets.empty() ? nullptr : sets[0].getNth( PRIMARY_WEAPON );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::storesMunition( const ThingTemplate *munition ) const
+{
+	return findMunitionIndex( munition ) >= 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+Int MissileLaunchSiteUpdate::getCapacity() const
+{
+	return getMissileLaunchSiteUpdateModuleData()->m_capacity;
+}
+
+//-------------------------------------------------------------------------------------------------
+Int MissileLaunchSiteUpdate::getStoredCount( const ThingTemplate *munition ) const
+{
+	if( munition == nullptr )
+		return (Int)m_magazine.size();
+
+	Int count = 0;
+	for( std::vector<const ThingTemplate*>::const_iterator it = m_magazine.begin(); it != m_magazine.end(); ++it )
+	{
+		if( munition->isEquivalentTo( *it ) )
+			++count;
+	}
+	return count;
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::addMunition( const ThingTemplate *munition )
+{
+	if( munition == nullptr )
+		return;
+
+	m_magazine.push_back( munition );
+	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Loaded sites wait inside, so every loaded site is ready (readyOnly makes no difference here).
+//-------------------------------------------------------------------------------------------------
+Int MissileLaunchSiteUpdate::getLoadedCount( const ThingTemplate *munition, Bool /*readyOnly*/ ) const
+{
+	Int count = 0;
+	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end(); ++it )
+	{
+		if( it->m_state != SITE_LOADED || it->m_munition == nullptr )
+			continue;
+		if( munition != nullptr && !munition->isEquivalentTo( it->m_munition ) )
+			continue;
+		++count;
+	}
+	return count;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::getNextLoad( const ThingTemplate *munition, UnsignedInt *finishFrame, Real *fractionDone ) const
+{
+	const UnsignedInt loadFrames = getMissileLaunchSiteUpdateModuleData()->m_loadFrames;
+	const Site *best = nullptr;
+	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end(); ++it )
+	{
+		if( it->m_state != SITE_LOADING || it->m_munition == nullptr )
+			continue;
+		if( munition != nullptr && !munition->isEquivalentTo( it->m_munition ) )
+			continue;
+		if( best == nullptr || it->m_framesLeft < best->m_framesLeft )
+			best = &(*it);
+	}
+	if( best == nullptr )
+		return FALSE;
+
+	if( finishFrame )
+		*finishFrame = TheGameLogic->getFrame() + best->m_framesLeft;
+	if( fractionDone )
+		*fractionDone = loadFrames > 0 ? 1.0f - (Real)best->m_framesLeft / (Real)loadFrames : 1.0f;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+UnsignedInt MissileLaunchSiteUpdate::getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const
+{
+	if( gapFrames )
+		*gapFrames = getMissileLaunchSiteUpdateModuleData()->m_launchGapFrames;
+	return m_nextLaunchFrame > TheGameLogic->getFrame() ? m_nextLaunchFrame : 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+// World positions of a site: the exit (TEL door / silo gate) and the pad (the exit for silo gates), and the
+// heading the launcher faces (outward). Missing bones fall back to the facility's own position.
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::getSitePositions( Int site, Coord3D *exitPos, Coord3D *padPos, Real *angle ) const
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	const Object *facility = getObject();
+	Coord3D exitAt = *facility->getPosition();
+	Real heading = facility->getOrientation();
+	Bool found = FALSE;
+
+	AsciiString name;
+	Matrix3D mtx;
+	if( data->m_exitBone.isNotEmpty() )
+	{
+		name.format( "%s%02d", data->m_exitBone.str(), site + 1 );
+		if( facility->getSingleLogicalBonePosition( name.str(), &exitAt, &mtx ) )
+		{
+			heading = mtx.Get_Z_Rotation();
+			found = TRUE;
+		}
+	}
+
+	Coord3D padAt = exitAt;
+	if( data->m_padBone.isNotEmpty() )
+	{
+		name.format( "%s%02d", data->m_padBone.str(), site + 1 );
+		if( facility->getSingleLogicalBonePosition( name.str(), &padAt, &mtx ) )
+			heading = mtx.Get_Z_Rotation();
+	}
+
+	if( exitPos )
+		*exitPos = exitAt;
+	if( padPos )
+		*padPos = padAt;
+	if( angle )
+		*angle = heading;
+	return found;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The launch weapon's minimum range, measured like the weapon measures it (2D, from the launcher's bounding
+// sphere), from where the launcher will stand when it fires.
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::isSiteInRange( Int site, Int munitionIndex, const Coord3D *pos ) const
+{
+	const WeaponTemplate *weapon = getLaunchWeapon( munitionIndex );
+	if( weapon == nullptr || pos == nullptr )
+		return FALSE;
+
+	Coord3D padPos;
+	getSitePositions( site, nullptr, &padPos, nullptr );
+	Real dx = pos->x - padPos.x;
+	Real dy = pos->y - padPos.y;
+	Real dist = sqrtf( dx * dx + dy * dy ) - m_launchers[munitionIndex]->getTemplateGeometryInfo().getBoundingSphereRadius();
+	const Real MARGIN = 1.0f;
+	return dist >= weapon->getMinimumAttackRange() + MARGIN && dist <= weapon->getUnmodifiedAttackRange();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::canLaunchAt( const ThingTemplate *munition, const Coord3D *pos ) const
+{
+	Int index = findMunitionIndex( munition );
+	if( index < 0 || pos == nullptr )
+		return FALSE;
+
+	for( Int s = 0; s < (Int)m_sites.size(); ++s )
+	{
+		const Site &site = m_sites[s];
+		if( site.m_state == SITE_LOADED && site.m_munition != nullptr && munition->isEquivalentTo( site.m_munition )
+			&& isSiteInRange( s, index, pos ) )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Start a sortie: of the loaded sites that may fire at the target, the one farthest from it goes (its pad lies
+// on the sheltered side of the facility). The launcher object appears at the site's exit.
+//-------------------------------------------------------------------------------------------------
+Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Object *target, const Coord3D *pos )
+{
+	Object *facility = getObject();
+	Player *player = facility->getControllingPlayer();
+	Int index = findMunitionIndex( munition );
+	if( player == nullptr || index < 0 || pos == nullptr || facility->isEffectivelyDead() )
+		return FALSE;
+	if( m_nextLaunchFrame > TheGameLogic->getFrame() )
+		return FALSE;
+
+	Int best = -1;
+	Real bestDistSqr = -1.0f;
+	for( Int s = 0; s < (Int)m_sites.size(); ++s )
+	{
+		const Site &site = m_sites[s];
+		if( site.m_state != SITE_LOADED || site.m_munition == nullptr || !munition->isEquivalentTo( site.m_munition )
+			|| !isSiteInRange( s, index, pos ) )
+			continue;
+		Coord3D padPos;
+		getSitePositions( s, nullptr, &padPos, nullptr );
+		Real distSqr = sqr( pos->x - padPos.x ) + sqr( pos->y - padPos.y );
+		if( distSqr > bestDistSqr )
+		{
+			best = s;
+			bestDistSqr = distSqr;
+		}
+	}
+	if( best < 0 )
+		return FALSE;
+
+	Object *launcher = TheThingFactory->newObject( m_launchers[index], player->getDefaultTeam() );
+	if( launcher == nullptr )
+		return FALSE;
+	launcher->setProducer( facility );
+	// part of the facility: the player neither selects nor commands it, and it never attacks on its own
+	launcher->setStatus( MAKE_OBJECT_STATUS_MASK2( OBJECT_STATUS_UNSELECTABLE, OBJECT_STATUS_NO_ATTACK ) );
+	if( launcher->getAI() != nullptr )
+		launcher->getAI()->setIsRecruitable( FALSE );	// nor does the AI take it into its teams
+
+	Site &site = m_sites[best];
+	site.m_state = SITE_SORTIE;
+	site.m_launcherID = launcher->getID();
+	site.m_targetID = target != nullptr ? target->getID() : INVALID_ID;
+	site.m_targetPos = *pos;
+	placeLauncher( launcher, best, 0.0f );
+	startPhase( site, PHASE_EXIT );
+
+	m_nextLaunchFrame = TheGameLogic->getFrame() + getMissileLaunchSiteUpdateModuleData()->m_launchGapFrames;
+	setWakeFrame( facility, UPDATE_SLEEP_NONE );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Put the launcher on its way between exit (0) and pad (1), facing outward (a TEL backs in on its return).
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::placeLauncher( Object *launcher, Int site, Real fraction ) const
+{
+	Coord3D exitPos, padPos;
+	Real angle = 0.0f;
+	getSitePositions( site, &exitPos, &padPos, &angle );
+
+	Coord3D pos;
+	pos.x = exitPos.x + (padPos.x - exitPos.x) * fraction;
+	pos.y = exitPos.y + (padPos.y - exitPos.y) * fraction;
+	pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+	launcher->setPosition( &pos );
+	launcher->setOrientation( angle );
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::startPhase( Site &site, Int phase )
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	site.m_phase = phase;
+	switch( phase )
+	{
+		case PHASE_EXIT:		site.m_framesLeft = data->m_exitFrames; break;
+		case PHASE_PREPARE:	site.m_framesLeft = data->m_prepareFrames; break;
+		case PHASE_LAUNCH:	site.m_framesLeft = data->m_launchFrames; break;
+		default:						site.m_framesLeft = data->m_returnFrames; break;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Fire the launcher's own PRIMARY weapon (its missile, with the weapon's scatter, minimum range and
+// upgrades) at the target object's current position, else at the ordered position. A failed shot (the
+// target came inside the minimum range) keeps the missile, and the launcher brings it back.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
+{
+	Weapon *weapon = launcher->getWeaponInWeaponSlot( PRIMARY_WEAPON );
+	if( weapon == nullptr )
+		return;
+
+	Coord3D aim = site.m_targetPos;
+	Object *target = site.m_targetID != INVALID_ID ? TheGameLogic->findObjectByID( site.m_targetID ) : nullptr;
+	if( target != nullptr && !target->isEffectivelyDead() )
+		aim = *target->getPosition();
+
+	ObjectID projectile = INVALID_ID;
+	weapon->fireWeapon( launcher, &aim, &projectile );
+	if( projectile != INVALID_ID )
+		site.m_munition = nullptr;	// it is on its way
+
+	// the launcher shows its missile gone (projectile bone feedback)
+	launcher->adjustModelConditionForWeaponStatus();
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::updateSortie( Int index )
+{
+	Site &site = m_sites[index];
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Object *launcher = site.m_launcherID != INVALID_ID ? TheGameLogic->findObjectByID( site.m_launcherID ) : nullptr;
+	if( launcher == nullptr || launcher->isEffectivelyDead() )
+	{
+		// destroyed outside: the launcher and any missile it carried are lost; a replacement comes later
+		site.m_state = SITE_REGENERATING;
+		site.m_munition = nullptr;
+		site.m_launcherID = INVALID_ID;
+		site.m_targetID = INVALID_ID;
+		site.m_framesLeft = data->m_regenerateFrames;
+		return;
+	}
+	// taken over (hijacked, crew sniped) or disabled (EMP): it never fires for anyone; lost like a killed one
+	if( launcher->getControllingPlayer() != getObject()->getControllingPlayer() || launcher->isDisabled() )
+	{
+		launcher->kill();
+		site.m_state = SITE_REGENERATING;
+		site.m_munition = nullptr;
+		site.m_launcherID = INVALID_ID;
+		site.m_targetID = INVALID_ID;
+		site.m_framesLeft = data->m_regenerateFrames;
+		return;
+	}
+	// the facility drives it: an order from anywhere else (a script moving the whole default team) is dropped
+	AIUpdateInterface *ai = launcher->getAI();
+	if( ai != nullptr && !ai->isIdle() )
+		ai->aiIdle( CMD_FROM_AI );
+
+	if( site.m_framesLeft > 0 )
+		--site.m_framesLeft;
+
+	// where the launcher stands during this phase
+	Real fraction = 1.0f;
+	if( site.m_phase == PHASE_EXIT )
+		fraction = data->m_exitFrames > 0 ? 1.0f - (Real)site.m_framesLeft / (Real)data->m_exitFrames : 1.0f;
+	else if( site.m_phase == PHASE_RETURN )
+		fraction = data->m_returnFrames > 0 ? (Real)site.m_framesLeft / (Real)data->m_returnFrames : 0.0f;
+	placeLauncher( launcher, index, fraction );
+
+	if( site.m_framesLeft > 0 )
+		return;
+
+	switch( site.m_phase )
+	{
+		case PHASE_EXIT:
+		{
+			// on the pad: erect. The turret pitches up to its FirePitch while it aims at a point just ahead.
+			if( ai != nullptr )
+			{
+				Coord3D ahead = *launcher->getPosition();
+				const Coord3D *dir = launcher->getUnitDirectionVector2D();
+				ahead.x += dir->x * ERECT_AIM_DISTANCE;
+				ahead.y += dir->y * ERECT_AIM_DISTANCE;
+				ai->setTurretTargetPosition( TURRET_MAIN, &ahead );
+				ai->friend_notifyStateMachineChanged();	// wake the (sleepy) AI so the turret moves now
+			}
+			startPhase( site, PHASE_PREPARE );
+			break;
+		}
+		case PHASE_PREPARE:
+			startPhase( site, PHASE_LAUNCH );
+			break;
+		case PHASE_LAUNCH:
+		{
+			fireMissile( site, launcher );
+			if( ai != nullptr )
+			{
+				ai->recenterTurret( TURRET_MAIN );
+				ai->friend_notifyStateMachineChanged();	// wake the (sleepy) AI so the turret moves now
+			}
+			startPhase( site, PHASE_RETURN );
+			break;
+		}
+		default:
+		{
+			// back inside: the launcher goes out of play; a missile it could not fire stays loaded
+			TheGameLogic->destroyObject( launcher );
+			site.m_launcherID = INVALID_ID;
+			site.m_targetID = INVALID_ID;
+			site.m_state = site.m_munition != nullptr ? SITE_LOADED : SITE_EMPTY;
+			site.m_framesLeft = 0;
+			break;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// A computer player buys missiles here while it has money to spare: one purchase at a time, the types in
+// turn, and only to keep the launch sites fed (stored + queued below the sites that have, or will soon have,
+// no missile), never to fill the reserve magazine, so its money goes to the rest of its build.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::restockForComputer()
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Object *facility = getObject();
+	Player *player = facility->getControllingPlayer();
+	UnsignedInt now = TheGameLogic->getFrame();
+	if( data->m_computerRestockReserve < 0 || player == nullptr || player->getPlayerType() != PLAYER_COMPUTER
+		|| now < m_nextRestockFrame || m_munitions.empty() )
+		return;
+	m_nextRestockFrame = now + RESTOCK_CHECK_FRAMES;
+
+	ProductionUpdateInterface *pu = facility->getProductionUpdateInterface();
+	if( pu == nullptr || pu->getProductionCount() > 0 )
+		return;
+
+	// sites without a missile: empty, being repaired, or out on a sortie (back empty once it has fired)
+	Int needed = 0;
+	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end(); ++it )
+	{
+		if( it->m_state == SITE_EMPTY || it->m_state == SITE_REGENERATING || it->m_state == SITE_SORTIE )
+			++needed;
+	}
+	if( (Int)m_magazine.size() >= needed )	// nothing is queued here (checked above)
+		return;
+
+	Int count = (Int)m_munitions.size();
+	for( Int k = 0; k < count; ++k )
+	{
+		Int index = (m_restockIndex + k) % count;
+		const ThingTemplate *munition = m_munitions[index];
+		if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
+			continue;
+		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) )
+		{
+			m_restockIndex = (index + 1) % count;
+			return;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+UpdateSleepTime MissileLaunchSiteUpdate::update()
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Object *obj = getObject();
+
+	if( obj->isEffectivelyDead() )
+		return UPDATE_SLEEP_FOREVER;
+
+	// frozen while being built; selling it gives up everything outside too
+	if( obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		return UPDATE_SLEEP_NONE;
+	if( obj->testStatus( OBJECT_STATUS_SOLD ) )
+	{
+		killOutsideLaunchers( TRUE );
+		return UPDATE_SLEEP_FOREVER;
+	}
+
+	restockForComputer();
+
+	Bool busy = FALSE;
+	for( Int s = 0; s < (Int)m_sites.size(); ++s )
+	{
+		Site &site = m_sites[s];
+		switch( site.m_state )
+		{
+			case SITE_EMPTY:
+				if( !m_magazine.empty() )
+				{
+					// reload from the magazine, oldest purchase first
+					site.m_munition = m_magazine.front();
+					m_magazine.erase( m_magazine.begin() );
+					site.m_state = SITE_LOADING;
+					site.m_framesLeft = data->m_loadFrames > 0 ? data->m_loadFrames : 1;
+					if( isHypersonicScenarioInstantLoad() )
+						site.m_framesLeft = 1;	// dev test harness (D-049)
+					busy = TRUE;
+				}
+				break;
+			case SITE_LOADING:
+				if( site.m_framesLeft > 0 )
+					--site.m_framesLeft;
+				if( site.m_framesLeft == 0 )
+					site.m_state = SITE_LOADED;
+				busy = TRUE;
+				break;
+			case SITE_REGENERATING:
+				if( site.m_framesLeft > 0 )
+					--site.m_framesLeft;
+				if( site.m_framesLeft == 0 )
+					site.m_state = SITE_EMPTY;
+				busy = TRUE;
+				break;
+			case SITE_SORTIE:
+				updateSortie( s );
+				busy = TRUE;
+				break;
+			default:
+				break;
+		}
+	}
+
+	if( busy || !m_magazine.empty() )
+		return UPDATE_SLEEP_NONE;
+
+	// a computer owner keeps checking its stock
+	const Player *player = obj->getControllingPlayer();
+	if( data->m_computerRestockReserve >= 0 && player != nullptr && player->getPlayerType() == PLAYER_COMPUTER )
+		return UPDATE_SLEEP( RESTOCK_CHECK_FRAMES );
+
+	return UPDATE_SLEEP_FOREVER;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Launchers outside belong to the facility: they die with it (killed, with their death effects) or leave
+// with it (silently, when it is sold or removed).
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::killOutsideLaunchers( Bool silently )
+{
+	for( std::vector<Site>::iterator it = m_sites.begin(); it != m_sites.end(); ++it )
+	{
+		if( it->m_launcherID == INVALID_ID )
+			continue;
+		Object *launcher = TheGameLogic->findObjectByID( it->m_launcherID );
+		if( launcher != nullptr && !launcher->isEffectivelyDead() )
+		{
+			if( silently )
+				TheGameLogic->destroyObject( launcher );
+			else
+				launcher->kill();
+		}
+		it->m_launcherID = INVALID_ID;
+		it->m_munition = nullptr;
+		it->m_state = SITE_EMPTY;
+	}
+	m_magazine.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::onDie( const DamageInfo * /*damageInfo*/ )
+{
+	killOutsideLaunchers( FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::onDelete()
+{
+	killOutsideLaunchers( TRUE );
+
+	// extend base class
+	UpdateModule::onDelete();
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::onCapture( Player *oldOwner, Player *newOwner )
+{
+	UpdateModule::onCapture( oldOwner, newOwner );
+
+	// the launchers outside change sides with the facility
+	for( std::vector<Site>::iterator it = m_sites.begin(); it != m_sites.end(); ++it )
+	{
+		Object *launcher = it->m_launcherID != INVALID_ID ? TheGameLogic->findObjectByID( it->m_launcherID ) : nullptr;
+		if( launcher != nullptr && newOwner != nullptr )
+			launcher->setTeam( newOwner->getDefaultTeam() );
+	}
+	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
+}
+
+// ------------------------------------------------------------------------------------------------
+static void xferTemplate( Xfer *xfer, const ThingTemplate **tmpl )
+{
+	AsciiString name;
+	if( xfer->getXferMode() != XFER_LOAD && *tmpl != nullptr )
+		name = (*tmpl)->getName();
+	xfer->xferAsciiString( &name );
+	if( xfer->getXferMode() == XFER_LOAD )
+	{
+		*tmpl = name.isEmpty() ? nullptr : TheThingFactory->findTemplate( name );
+		DEBUG_ASSERTCRASH( name.isEmpty() || *tmpl != nullptr, ("MissileLaunchSiteUpdate::xfer - unknown munition '%s'", name.str()) );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Magazine, sites and timers, shared by crc and xfer */
+// ------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::xferState( Xfer *xfer )
+{
+	// magazine, oldest first
+	UnsignedShort storedCount = (UnsignedShort)m_magazine.size();
+	xfer->xferUnsignedShort( &storedCount );
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_magazine.clear();
+	for( UnsignedShort i = 0; i < storedCount; ++i )
+	{
+		const ThingTemplate *munition = xfer->getXferMode() == XFER_LOAD ? nullptr : m_magazine[i];
+		xferTemplate( xfer, &munition );
+		if( xfer->getXferMode() == XFER_LOAD && munition != nullptr )
+			m_magazine.push_back( munition );
+	}
+
+	// sites (the count comes from INI; a save with a different count keeps what fits)
+	UnsignedShort siteCount = (UnsignedShort)m_sites.size();
+	xfer->xferUnsignedShort( &siteCount );
+	for( UnsignedShort j = 0; j < siteCount; ++j )
+	{
+		Site loaded;
+		Site &site = j < m_sites.size() ? m_sites[j] : loaded;
+		xfer->xferInt( &site.m_state );
+		xfer->xferInt( &site.m_phase );
+		xferTemplate( xfer, &site.m_munition );
+		xfer->xferUnsignedInt( &site.m_framesLeft );
+		xfer->xferObjectID( &site.m_launcherID );
+		xfer->xferObjectID( &site.m_targetID );
+		xfer->xferCoord3D( &site.m_targetPos );
+	}
+
+	xfer->xferUnsignedInt( &m_nextLaunchFrame );
+	xfer->xferUnsignedInt( &m_nextRestockFrame );
+	xfer->xferInt( &m_restockIndex );
+}
+
+// ------------------------------------------------------------------------------------------------
+/** CRC */
+// ------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::crc( Xfer *xfer )
+{
+
+	// extend base class
+	UpdateModule::crc( xfer );
+
+	// magazine, sites and timers
+	xferState( xfer );
+
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Xfer method
+	* Version Info:
+	* 1: Initial version */
+// ------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::xfer( Xfer *xfer )
+{
+
+	// version
+	XferVersion currentVersion = 1;
+	XferVersion version = currentVersion;
+	xfer->xferVersion( &version, currentVersion );
+
+	// extend base class
+	UpdateModule::xfer( xfer );
+
+	// magazine, sites and timers
+	xferState( xfer );
+
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Load post process */
+// ------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::loadPostProcess()
+{
+
+	// extend base class
+	UpdateModule::loadPostProcess();
+
+}

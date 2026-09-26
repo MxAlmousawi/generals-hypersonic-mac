@@ -233,7 +233,7 @@ public:
 	virtual void setSnapMode( CameraLockType lockType, Real lockDist ) override;
 
 	/// Add an impulse force to shake the camera
-	virtual void shake( const Coord3D *epicenter, CameraShakeType shakeType ) override;
+	virtual void shake( const Coord3D *epicenter, CameraShakeType shakeType, Real intensityScale = 1.0f ) override;
 
 	virtual Real getFXPitch() const override { return m_FXPitch; }					///< returns the FX pitch angle
 

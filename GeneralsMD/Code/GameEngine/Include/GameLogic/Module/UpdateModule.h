@@ -263,6 +263,9 @@ public:
 	virtual Bool projectileHandleCollision(Object *other) = 0;
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) = 0; ///< Number of frames till missile diverts to countermeasures.
 	virtual void projectileNowJammed() = 0;
+	/// Hypersonic @feature split warhead (D-062): after the launch, fly the path in exactly this many frames (a cluster
+	/// weapon times its warheads' landings). Projectiles without a fixed path ignore it.
+	virtual void projectileSetFlightFrames(UnsignedInt frames) {}
 };
 
 //-------------------------------------------------------------------------------------------------

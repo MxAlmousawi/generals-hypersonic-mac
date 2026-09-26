@@ -62,6 +62,7 @@ public:
 	Real										m_lockonAngleSpin;								///< how many times to spin around it
 	Real										m_lockonBlinky;
 	UnsignedInt							m_returnToBaseIdleTime;						///< if we're idle for this long, return to base
+	Bool										m_returnWhenVictimDies;						///< Hypersonic @feature (D-039) if f, a runway jet whose victim dies stays idle where it is
 
 	JetAIUpdateModuleData();
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -126,6 +127,7 @@ public:
 	void friend_addWaypointToGoalPath( const Coord3D &pos );
 	AICommandType friend_getPendingCommandType() const;
 	void friend_purgePendingCommand();
+	Bool friend_getPendingCommandTarget( Coord3D *pos ) const;	///< Hypersonic @feature (D-039) where a pending attack/move order points
 
 protected:
 

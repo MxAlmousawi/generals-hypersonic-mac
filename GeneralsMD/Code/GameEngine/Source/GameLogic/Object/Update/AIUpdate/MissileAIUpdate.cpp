@@ -58,6 +58,20 @@ const Real BIGNUM = 99999.0f;
 //-----------------------------------------------------------------------------
 
 //-----------------------------------------------------------------------------
+// Hypersonic @feature realistic flight (D-060): the horizontal fraction of the arc at which it peaks. A single parabola
+// through the start and the end peaks at a / (a + b) (a, b = square roots of the apex height above start and end, D-042);
+// BallisticApexShift moves that peak later by the given fraction of itself, at most to 90% of the way (a missile that
+// starts at its apex, the Fattah Strike, still only descends).
+//-----------------------------------------------------------------------------
+static Real ballisticApexFraction(Real a, Real b, Real shift)
+{
+	if (a + b <= 0.001f)
+		return 0.5f;
+	const Real u = a / (a + b);
+	return min(max(u, 0.9f), u * (1.0f + shift));
+}
+
+//-----------------------------------------------------------------------------
 MissileAIUpdateModuleData::MissileAIUpdateModuleData()
 {
 	m_tryToFollowTarget = true;
@@ -75,6 +89,16 @@ MissileAIUpdateModuleData::MissileAIUpdateModuleData()
 	m_distanceScatterWhenJammed = 75.0f;
     m_detonateCallsKill = FALSE;
     m_killSelfDelay   = 3; // just long enough for the contrail to catch up to me
+	m_ballisticApexRatio = 0.0f;
+	m_ballisticApexMin = 0.0f;
+	m_ballisticApexMax = 0.0f;
+	m_ballisticClimbFrames = 0;
+	m_ballisticPitchFrames = 0;
+	m_ballisticApexShift = 0.0f;
+	m_ballisticLiftOffSpeed = 0.0f;
+	m_ballisticDiveFX = nullptr;
+	m_ballisticDiveFXInterval = 0;
+	m_ballisticAirburstHeight = 0.0f;
 }
 
 //-----------------------------------------------------------------------------
@@ -102,6 +126,20 @@ void MissileAIUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "GarrisonHitKillFX", INI::parseFXList, nullptr, offsetof( MissileAIUpdateModuleData, m_garrisonHitKillFX ) },
     { "DetonateCallsKill", INI::parseBool,   nullptr, offsetof( MissileAIUpdateModuleData, m_detonateCallsKill ) },
     { "KillSelfDelay",     INI::parseDurationUnsignedInt, nullptr, offsetof( MissileAIUpdateModuleData, m_killSelfDelay ) },
+		// Hypersonic @feature ballistic arc (Generals Hypersonic D-042)
+		{ "BallisticApexRatio",			INI::parsePercentToReal,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticApexRatio ) },
+		{ "BallisticApexMinHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticApexMin ) },
+		{ "BallisticApexMaxHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticApexMax ) },
+		// Hypersonic @feature vertical launch (Generals Hypersonic D-051)
+		{ "BallisticVerticalClimbTime",	INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticClimbFrames ) },
+		{ "BallisticPitchOverTime",			INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticPitchFrames ) },
+		// Hypersonic @feature realistic flight (Generals Hypersonic D-060)
+		{ "BallisticApexShift",				INI::parsePercentToReal,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticApexShift ) },
+		{ "BallisticLiftOffSpeed",		INI::parseVelocityReal,		nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticLiftOffSpeed ) },
+		{ "BallisticDiveFX",					INI::parseFXList,					nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveFX ) },
+		{ "BallisticDiveFXInterval",	INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveFXInterval ) },
+		// Hypersonic @feature split warhead (Generals Hypersonic D-062)
+		{ "BallisticAirburstHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticAirburstHeight ) },
     { nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -136,6 +174,18 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_framesTillDecoyed = 0;
 	m_noDamage = FALSE;
 	m_isJammed = FALSE;
+	m_isLeadIntercept = FALSE;
+	m_isBallistic = FALSE;
+	m_arcStart.zero();
+	m_arcEnd.zero();
+	m_arcApexZ = 0.0f;
+	m_arcProgress = 0.0f;
+	m_arcSpeed = 0.0f;
+	m_arcSegment = BALLISTIC_ARC;
+	m_climbStart.zero();
+	m_climbHeight = 0.0f;
+	m_pitchRadius = 0.0f;
+	m_pitchLength = 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -245,6 +295,14 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 	dir.Z += 2*zFactor;
 	dir.Normalize();
 	PhysicsBehavior* physics = getObject()->getPhysics();
+
+	// Hypersonic @feature ballistic arc (Generals Hypersonic D-042): a position shot of a missile with a
+	// BallisticApexRatio flies an arc that this module moves it along (startBallisticArc / doBallisticFlightState).
+	m_isBallistic = FALSE;
+	const Bool ballistic = d->m_ballisticApexRatio > 0.0f && !(victim && d->m_tryToFollowTarget) && xyDist >= 1.0f;
+	if (ballistic)
+		initialVelToUse = 0.0f;	// the arc sets the velocity itself; InitialVelocity is its starting speed
+
 	if (physics && initialVelToUse > 0)
 	{
 		Real forceMag = physics->getMass() * initialVelToUse;
@@ -265,9 +323,23 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 
 	switchToState(LAUNCH);
 	m_isTrackingTarget = false;
+	m_isLeadIntercept = FALSE;
 	// Missiles do their thing by colliding with something and exploding.  So they Move to the target
 	// instead of Attacking the target.
-	if (victim && d->m_tryToFollowTarget)
+	if (victim && d->m_tryToFollowTarget && detWeap && detWeap->isLeadInterceptEngagement(victim))
+	{
+		// Hypersonic @feature SAM lead interception (Generals Hypersonic D-038): a SAM interceptor fired at an Iranian
+		// missile flies to the predicted intercept point instead of chasing the missile, and re-solves it every frame
+		// (doLeadInterceptState). The point is a position goal, so the stock chase (AIMoveToState) is not used.
+		m_isLeadIntercept = TRUE;
+		m_victimID = victim->getID();
+		Coord3D aim;
+		if (!detWeap->solveLeadIntercept(obj->getPosition(), initialVelToUse, d->m_ignitionDelay, detWeap->getLeadInterceptMaxFrames(), victim, &aim))
+			victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), aim);
+		m_originalTargetPos = aim;
+		moveToLeadInterceptPoint(&aim, TRUE);
+	}
+	else if (victim && d->m_tryToFollowTarget)
 	{
 		getStateMachine()->setGoalPosition(victim->getPosition());
 		// ick. const-cast is evil. fix. (srj)
@@ -276,6 +348,12 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 		m_isTrackingTarget = TRUE;// Remember that I was originally shot at a moving object, so if the
 		// target dies I can do something cool.
 		m_victimID = victim->getID();
+	}
+	else if (ballistic)
+	{
+		m_originalTargetPos = *victimPos;
+		m_victimID = INVALID_ID;
+		startBallisticArc(victimPos);
 	}
 	else
 	{
@@ -304,7 +382,7 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 	if (projectileIsArmed() == false)
 		return true;
 
-	if (other==nullptr) {
+	if (other==nullptr && !m_isBallistic) {	// Hypersonic: an arc that touches the ground (a ridge) detonates there
 		// we hit the ground.  Check to see if we hit something unexpected.
 		Coord3D goal = *getGoalPosition();
 		Coord3D pos = *obj->getPosition();
@@ -382,12 +460,21 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 //-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::detonate()
 {
+	detonateAt(getObject()->getPosition());
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature split warhead (D-062): detonate() with the weapon aimed at 'pos' (an air burst over the aim point
+// passes the aim point; the detonation FX still plays at the missile).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::detonateAt(const Coord3D *pos)
+{
 	Object* obj = getObject();
 
 	if (m_detonationWeaponTmpl)
 	{
 
-		TheWeaponStore->handleProjectileDetonation(m_detonationWeaponTmpl, obj, obj->getPosition(), m_extraBonusFlags, !m_noDamage );
+		TheWeaponStore->handleProjectileDetonation(m_detonationWeaponTmpl, obj, pos, m_extraBonusFlags, !m_noDamage );
 
 		if( m_detonationWeaponTmpl->getDieOnDetonate() )
 		{
@@ -643,6 +730,638 @@ void MissileAIUpdate::doKillState()
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature SAM lead pursuit (Generals Hypersonic D-038). Replaces doAttackState for a SAM interceptor fired
+// at an Iranian missile: every frame, re-solve the intercept point from the missile's current velocity and steer at
+// it; when the missile passes within the proximity fuse (DistanceToTargetForLock), detonate on it, so the weapon's
+// damage and the D-018 hit roll land on the missile.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::doLeadInterceptState(Bool turnOK)
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	Locomotor* curLoco = getCurLocomotor();
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const Bool outOfFuel = now >= m_fuelExpirationDate;
+
+	// fuel and steering, as doAttackState
+	if (outOfFuel)
+	{
+		if( d->m_detonateOnNoFuel )
+		{
+			detonate();
+			return;
+		}
+
+		if (curLoco)
+		{
+			curLoco->setMaxAcceleration(0);
+			curLoco->setMaxTurnRate(0);
+		}
+		tossExhaust();
+	}
+	else
+	{
+		if (curLoco)
+		{
+			curLoco->setMaxAcceleration(m_maxAccel);
+			curLoco->setMaxTurnRate(turnOK ? BIGNUM : 0);
+		}
+	}
+
+	// Target lost: exactly when a stock tracking missile loses its goal object (the victim no longer exists; a dying
+	// victim is still pursued, as stock chases it).
+	Object* victim = TheGameLogic->findObjectByID(m_victimID);
+	if (victim == nullptr || m_detonationWeaponTmpl == nullptr)
+	{
+		airborneTargetGone();
+		return;
+	}
+
+	if (isLeadInterceptFuseTriggered(victim))
+	{
+		Coord3D pos;
+		victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), pos);
+		getObject()->setPosition(&pos);
+		detonate();
+		return;
+	}
+
+	// Re-solve the intercept point with our current speed and the powered flight we have left. Once no intercept is
+	// possible (out of fuel, or the missile outruns us), fly at the missile itself.
+	Coord3D aim;
+	Bool solved = FALSE;
+	if (!outOfFuel)
+	{
+		UnsignedInt framesLeft = m_fuelExpirationDate - now;
+		if (framesLeft > m_detonationWeaponTmpl->getLeadInterceptMaxFrames())
+			framesLeft = m_detonationWeaponTmpl->getLeadInterceptMaxFrames();
+		const PhysicsBehavior* physics = getObject()->getPhysics();
+		const Real speed = physics ? physics->getVelocityMagnitude() : 0.0f;
+		solved = m_detonationWeaponTmpl->solveLeadIntercept(getObject()->getPosition(), speed, 0, framesLeft, victim, &aim);
+	}
+	if (!solved)
+		victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), aim);
+
+	m_originalTargetPos = aim;
+	moveToLeadInterceptPoint(&aim, FALSE);
+
+	if (m_noTurnDistLeft <= 0.0f)
+	{
+		switchToState(ATTACK);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature proximity fuse of a lead-pursuit interceptor (D-038): true when the missile is, or during the
+// coming frame will be, within the fuse radius. The closest approach over the frame is used, because at the closing
+// speeds involved (up to ~70 units per frame) a check at frame boundaries alone would skip past the missile.
+//-------------------------------------------------------------------------------------------------
+Bool MissileAIUpdate::isLeadInterceptFuseTriggered(const Object *victim) const
+{
+	if (!m_isArmed || m_detonationWeaponTmpl == nullptr)
+		return FALSE;
+
+	const Real fuse = m_detonationWeaponTmpl->getLeadInterceptFuseRadius();
+
+	Coord3D victimPos;
+	victim->getGeometryInfo().getCenterPosition(*victim->getPosition(), victimPos);
+	const Coord3D* myPos = getObject()->getPosition();
+	const Real rx = victimPos.x - myPos->x;
+	const Real ry = victimPos.y - myPos->y;
+	const Real rz = victimPos.z - myPos->z;
+
+	Coord3D victimVel;
+	Coord3D myVel;
+	WeaponTemplate::getLeadTargetVelocity(victim, &victimVel);
+	WeaponTemplate::getLeadTargetVelocity(getObject(), &myVel);
+	const Real wx = victimVel.x - myVel.x;
+	const Real wy = victimVel.y - myVel.y;
+	const Real wz = victimVel.z - myVel.z;
+
+	Real s = 0.0f;
+	const Real ww = wx*wx + wy*wy + wz*wz;
+	if (ww > 0.0001f)
+		s = clamp(0.0f, -(rx*wx + ry*wy + rz*wz) / ww, 1.0f);
+
+	const Real cx = rx + wx * s;
+	const Real cy = ry + wy * s;
+	const Real cz = rz + wz * s;
+	return (cx*cx + cy*cy + cz*cz) <= fuse * fuse;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature steer a lead-pursuit interceptor at the intercept point (D-038). AIMoveToState aims a missile
+// at twice the height difference of a goal above it (to clear hills), so the climb is pre-halved to steer at the
+// point itself. The goal is updated in place while the move runs; a new move is issued only when needed.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::moveToLeadInterceptPoint(const Coord3D *aim, Bool newMove)
+{
+	Coord3D goal = *aim;
+	const Real zDelta = goal.z - getObject()->getPosition()->z;
+	if (zDelta > 0.0f)
+		goal.z -= 0.5f * zDelta;
+
+	if (newMove || isIdle())
+		aiMoveToPosition(&goal, CMD_FROM_AI);
+	else
+		getStateMachine()->setGoalPosition(&goal);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature ballistic arc (Generals Hypersonic D-042). The arc lies in the vertical plane through the launch
+// point and the aim point E: horizontally the missile goes straight to E (progress u = horizontal fraction of the arc),
+// its height is the parabola z(u) = apex - k (u - uApex)^2 through the arc's start and E whose top is the apex. The
+// apex is the launch-to-target distance x BallisticApexRatio (clamped) above the higher of the ground at the launcher
+// and the target; a missile released above that (the Fattah Strike carrier) starts at its apex and only descends.
+// Hypersonic @feature vertical launch (D-051): from a standing launcher (TEL, silo) with a BallisticVerticalClimbTime
+// the path is: a vertical climb from the launch point L (what the missile flies in that time, at most half the way to
+// the apex) to S, a pitch-over along a circle in the same vertical plane from S (vertical there) to Q, turning toward
+// the target at a constant rate per distance (what it flies in BallisticPitchOverTime, shortened if needed to stay
+// below half the remaining way to the apex and half the distance), then the D-042 arc from Q to E. The turn angle is
+// solved so that the circle ends along the arc's starting direction (fixed-point iteration, converges in a few steps).
+// The path is one BallisticFlight state (segment, param, speed) that the missile and the SAM lead solver (D-038) both
+// step with stepBallisticFlight.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::startBallisticArc(const Coord3D *target)
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	Object* obj = getObject();
+
+	m_climbStart = *obj->getPosition();
+	m_arcStart = m_climbStart;
+	m_arcEnd = *target;
+	const Real groundAtEnd = TheTerrainLogic->getGroundHeight(m_arcEnd.x, m_arcEnd.y);
+	if (m_arcEnd.z < groundAtEnd)
+		m_arcEnd.z = groundAtEnd;
+
+	const Real dist = sqrtf(sqr(m_arcEnd.x - m_arcStart.x) + sqr(m_arcEnd.y - m_arcStart.y));
+	Real height = dist * d->m_ballisticApexRatio;
+	if (height < d->m_ballisticApexMin)
+		height = d->m_ballisticApexMin;
+	if (d->m_ballisticApexMax > 0.0f && height > d->m_ballisticApexMax)
+		height = d->m_ballisticApexMax;
+
+	const Real base = max(TheTerrainLogic->getGroundHeight(m_arcStart.x, m_arcStart.y), m_arcEnd.z);
+	m_arcApexZ = max(max(m_arcStart.z, m_arcEnd.z), base + height);
+	m_arcSegment = BALLISTIC_ARC;
+	m_arcProgress = 0.0f;
+	m_arcSpeed = max(0.0f, d->m_initialVel);
+	m_climbHeight = 0.0f;
+	m_pitchRadius = 0.0f;
+	m_pitchLength = 0.0f;
+	// Hypersonic @feature (D-045): InitialVelocity is the motor's start speed from a standing launcher; a missile
+	// released by a moving carrier (the Fattah Strike) keeps the carrier's speed instead of restarting its boost
+	const Object* launcher = TheGameLogic->findObjectByID(obj->getProducerID());
+	Real launcherSpeed = 0.0f;
+	if (launcher != nullptr && launcher->getPhysics() != nullptr)
+		launcherSpeed = launcher->getPhysics()->getVelocityMagnitude();
+	if (launcherSpeed > m_arcSpeed)
+		m_arcSpeed = launcherSpeed;
+	m_isBallistic = TRUE;
+
+	// Hypersonic @feature vertical launch (D-051): only from a standing launcher on the ground (not the Fattah Strike
+	// carrier, which is airborne and moving), and only below the apex. Climb and pitch-over lengths are what the
+	// missile flies in those times with the same speed steps as the flight.
+	const Bool standing = launcher == nullptr || (launcherSpeed < 0.01f && !launcher->isSignificantlyAboveTerrain());
+	const Real room = m_arcApexZ - m_climbStart.z;
+	if (standing && d->m_ballisticClimbFrames > 0 && room > 2.0f && dist > 2.0f)
+	{
+		Real speed = m_arcSpeed;
+		Real climb = 0.0f;
+		for (UnsignedInt i = 0; i < d->m_ballisticClimbFrames; ++i)
+		{
+			speed = nextBallisticSpeed(speed);
+			climb += speed;
+		}
+		Real pitchDist = 0.0f;
+		for (UnsignedInt j = 0; j < d->m_ballisticPitchFrames; ++j)
+		{
+			speed = nextBallisticSpeed(speed);
+			pitchDist += speed;
+		}
+		m_climbHeight = min(climb, 0.5f * room);
+		if (m_climbHeight > 0.0f)
+		{
+			m_arcSegment = BALLISTIC_CLIMB;
+			m_arcProgress = 0.0f;
+			const Real topZ = m_climbStart.z + m_climbHeight;
+			const Real maxRise = 0.5f * (m_arcApexZ - topZ);	// the pitch-over stays below half the way to the apex ...
+			const Real maxRun = 0.5f * dist;										// ... and half the distance
+			const Real b = sqrtf(max(0.0f, m_arcApexZ - m_arcEnd.z));
+
+			// turn angle 'turn' (from vertical): the circle of length len turning by it ends at run/rise from S; the arc
+			// from there starts at the angle (from vertical) asin(D / |(D, dz/du)|); iterate until they agree
+			Real turn = PI / 4.0f;
+			Real radius = 0.0f;
+			Real len = 0.0f;
+			for (Int it = 0; it < 8 && pitchDist > 0.0f; ++it)
+			{
+				radius = pitchDist / turn;
+				len = pitchDist;
+				Real run = radius * (1.0f - Cos(turn));
+				Real rise = radius * Sin(turn);
+				Real scale = 1.0f;
+				if (rise > maxRise && rise > 0.0f)
+					scale = min(scale, maxRise / rise);
+				if (run > maxRun && run > 0.0f)
+					scale = min(scale, maxRun / run);
+				radius *= scale;
+				len *= scale;
+				run *= scale;
+				rise *= scale;
+
+				const Real a = sqrtf(max(0.0f, m_arcApexZ - (topZ + rise)));
+				const Real horiz = max(0.001f, dist - run);
+				const Real uA = ballisticApexFraction(a, b, d->m_ballisticApexShift);
+				const Real slope = (uA > 0.0001f) ? 2.0f * a * a / uA : 0.0f;	// dz/du of the arc at its start (D-060 apex shift)
+				const Real s = horiz / sqrtf(sqr(horiz) + sqr(slope));
+				turn = ASin(min(1.0f, s));
+				if (turn < 0.01f)
+					break;
+			}
+			if (pitchDist > 0.0f && turn >= 0.01f)
+			{
+				radius = pitchDist / turn;
+				len = pitchDist;
+				const Real run = radius * (1.0f - Cos(turn));
+				const Real rise = radius * Sin(turn);
+				Real scale = 1.0f;
+				if (rise > maxRise && rise > 0.0f)
+					scale = min(scale, maxRise / rise);
+				if (run > maxRun && run > 0.0f)
+					scale = min(scale, maxRun / run);
+				m_pitchRadius = radius * scale;
+				m_pitchLength = len * scale;
+			}
+
+			// the arc starts where the pitch-over ends (the top of the climb without one)
+			Vector3 unusedDir;
+			getPitchOverPoint(m_pitchLength, &m_arcStart, &unusedDir);
+		}
+		else
+		{
+			m_climbHeight = 0.0f;
+		}
+	}
+
+	// the AI has no move to make; the goal is only for code that asks where the missile is going
+	getStateMachine()->setGoalPosition(&m_arcEnd);
+
+	// point along the path from the start (straight up on a vertical launch)
+	BallisticFlight f;
+	getBallisticFlight(&f);
+	Coord3D pos;
+	Vector3 tangent;
+	getBallisticFlightPoint(f, &pos, &tangent);
+	orientBallistic(&tangent);
+	Matrix3D xform;
+	xform.buildTransformMatrix(Vector3(pos.x, pos.y, pos.z), tangent);
+	obj->setTransformMatrix(&xform);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature realistic flight (D-060): while the missile descends on its arc (past the apex) it shows the
+// FREEFALL model condition (its draw module switches to the re-entry glow) and plays BallisticDiveFX every
+// BallisticDiveFXInterval (a light pulse lighting the ground under the dive). Client-only effects; nothing is saved
+// (the condition is recomputed each frame, the FX follows the game frame number).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::updateBallisticDive()
+{
+	Object* obj = getObject();
+	Bool diving = FALSE;
+	if (m_arcSegment == BALLISTIC_ARC)
+	{
+		Real kUp, kDown, uApex;
+		getBallisticArcShape(&kUp, &kDown, &uApex);
+		diving = m_arcProgress > uApex;
+	}
+	const Drawable* draw = obj->getDrawable();
+	const Bool shown = draw != nullptr && draw->getModelConditionFlags().test(MODELCONDITION_FREEFALL);
+	if (diving != shown)
+	{
+		if (diving)
+			obj->setModelConditionState(MODELCONDITION_FREEFALL);
+		else
+			obj->clearModelConditionState(MODELCONDITION_FREEFALL);
+	}
+
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	if (diving && d->m_ballisticDiveFX != nullptr)
+	{
+		const UnsignedInt interval = max((UnsignedInt)1, d->m_ballisticDiveFXInterval);
+		if (TheGameLogic->getFrame() % interval == 0)
+			FXList::doFXObj(d->m_ballisticDiveFX, obj);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// The arc z(u) = apex - k (u - uApex)^2 through m_arcStart (u = 0) and m_arcEnd (u = 1): one parabola (D-042), or with
+// a BallisticApexShift (D-060) two half-parabolas meeting level at an apex moved later along the arc, kUp before it and
+// kDown after it (flatter climb, steeper terminal dive; the same curve as D-042 when the shift is 0).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const
+{
+	const Real a = sqrtf(max(0.0f, m_arcApexZ - m_arcStart.z));
+	const Real b = sqrtf(max(0.0f, m_arcApexZ - m_arcEnd.z));
+	*kUp = 0.0f;
+	*kDown = 0.0f;
+	*uApex = 0.5f;
+	if (a + b > 0.001f)
+	{
+		const Real u = ballisticApexFraction(a, b, getMissileAIUpdateModuleData()->m_ballisticApexShift);
+		*uApex = u;
+		if (u > 0.0001f)
+			*kUp = sqr(a / u);
+		if (u < 0.9999f)
+			*kDown = sqr(b / (1.0f - u));
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::getBallisticArcPoint(Real progress, Coord3D *pos, Vector3 *tangent) const
+{
+	Real kUp, kDown, uApex;
+	getBallisticArcShape(&kUp, &kDown, &uApex);
+	const Real k = (progress < uApex) ? kUp : kDown;
+
+	const Real dx = m_arcEnd.x - m_arcStart.x;
+	const Real dy = m_arcEnd.y - m_arcStart.y;
+	pos->x = m_arcStart.x + dx * progress;
+	pos->y = m_arcStart.y + dy * progress;
+	pos->z = m_arcApexZ - k * sqr(progress - uApex);
+	if (tangent)
+	{
+		tangent->Set(dx, dy, -2.0f * k * (progress - uApex));
+		tangent->Normalize();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// The progress after flying 'dist' along the arc from 'progress' (arc length per unit progress, midpoint rule).
+//-------------------------------------------------------------------------------------------------
+Real MissileAIUpdate::advanceBallisticArc(Real progress, Real dist) const
+{
+	Real kUp, kDown, uApex;
+	getBallisticArcShape(&kUp, &kDown, &uApex);
+	const Real horizSqr = max(1.0f, sqr(m_arcEnd.x - m_arcStart.x) + sqr(m_arcEnd.y - m_arcStart.y));
+
+	Real rate = sqrtf(horizSqr + sqr(2.0f * ((progress < uApex) ? kUp : kDown) * (progress - uApex)));
+	Real step = dist / rate;
+	const Real mid = progress + 0.5f * step;
+	rate = sqrtf(horizSqr + sqr(2.0f * ((mid < uApex) ? kUp : kDown) * (mid - uApex)));
+	step = dist / rate;
+
+	Real next = progress + step;
+	if (next > 1.0f)
+		next = 1.0f;
+	return next;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature vertical launch (D-051): the point 'dist' along the pitch-over circle (0 = the top of the climb,
+// heading straight up) and its unit direction; the circle turns toward the target in the arc's vertical plane.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::getPitchOverPoint(Real dist, Coord3D *pos, Vector3 *tangent) const
+{
+	Real hx = m_arcEnd.x - m_climbStart.x;
+	Real hy = m_arcEnd.y - m_climbStart.y;
+	const Real hl = sqrtf(sqr(hx) + sqr(hy));
+	if (hl > 0.001f)
+	{
+		hx /= hl;
+		hy /= hl;
+	}
+	else
+	{
+		hx = 1.0f;
+		hy = 0.0f;
+	}
+
+	*pos = m_climbStart;
+	pos->z += m_climbHeight;
+	Real sinA = 0.0f;
+	Real cosA = 1.0f;
+	if (m_pitchRadius > 0.0f && dist > 0.0f)
+	{
+		const Real angle = dist / m_pitchRadius;
+		sinA = Sin(angle);
+		cosA = Cos(angle);
+		const Real run = m_pitchRadius * (1.0f - cosA);
+		pos->x += hx * run;
+		pos->y += hy * run;
+		pos->z += m_pitchRadius * sinA;
+	}
+	if (tangent)
+		tangent->Set(hx * sinA, hy * sinA, cosA);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature vertical launch (D-051): the point (and direction) of a flight state.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::getBallisticFlightPoint(const BallisticFlight &f, Coord3D *pos, Vector3 *tangent) const
+{
+	if (f.segment == BALLISTIC_CLIMB)
+	{
+		*pos = m_climbStart;
+		pos->z += f.param;
+		if (tangent)
+			tangent->Set(0.0f, 0.0f, 1.0f);
+	}
+	else if (f.segment == BALLISTIC_PITCH)
+	{
+		getPitchOverPoint(f.param, pos, tangent);
+	}
+	else
+	{
+		getBallisticArcPoint(f.param, pos, tangent);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Normalize a flight direction for buildTransformMatrix; a (nearly) vertical one keeps the heading to the target
+// (buildTransformMatrix alone would face it east).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::orientBallistic(Vector3 *dir) const
+{
+	const Real horiz = sqr(dir->X) + sqr(dir->Y);
+	if (horiz <= 0.000001f * sqr(dir->Z))
+	{
+		Real hx = m_arcEnd.x - m_climbStart.x;
+		Real hy = m_arcEnd.y - m_climbStart.y;
+		const Real hl = sqrtf(sqr(hx) + sqr(hy));
+		if (hl > 0.001f)
+		{
+			hx /= hl;
+			hy /= hl;
+		}
+		else
+		{
+			hx = 1.0f;
+			hy = 0.0f;
+		}
+		dir->Set(0.001f * hx, 0.001f * hy, dir->Z >= 0.0f ? 1.0f : -1.0f);
+	}
+	dir->Normalize();
+}
+
+//-------------------------------------------------------------------------------------------------
+// The speed after one more frame: it grows by the locomotor's acceleration up to its speed (Engine Improvement
+// switches the locomotor).
+//-------------------------------------------------------------------------------------------------
+Real MissileAIUpdate::nextBallisticSpeed(Real speed) const
+{
+	const Locomotor* loco = getCurLocomotor();
+	if (loco)
+	{
+		const BodyDamageType state = getObject()->getBodyModule()->getDamageState();
+		const Real maxSpeed = loco->getMaxSpeedForCondition(state);
+		const Real accel = loco->getMaxAcceleration(state);
+		if (speed < maxSpeed)
+		{
+			Real a = accel;
+			// Hypersonic @feature slow lift-off (D-060): below BallisticLiftOffSpeed the acceleration grows with the
+			// speed, so the missile rises slowly off its launcher, then speeds up (at least 2%, so it never stalls)
+			const Real liftOff = getMissileAIUpdateModuleData()->m_ballisticLiftOffSpeed;
+			if (liftOff > 0.0f && speed < liftOff)
+				a *= max(0.02f, speed / liftOff);
+			speed = (a > 0.0f) ? min(maxSpeed, speed + a) : maxSpeed;
+		}
+	}
+	return speed;
+}
+
+//-------------------------------------------------------------------------------------------------
+// One logic frame of flight: the speed grows (nextBallisticSpeed), then the missile moves that far along its path,
+// from the climb into the pitch-over into the arc (D-051). FALSE once it has arrived at the end of the arc.
+//-------------------------------------------------------------------------------------------------
+Bool MissileAIUpdate::stepBallisticFlight(BallisticFlight *f, Coord3D *pos) const
+{
+	if (f->segment == BALLISTIC_ARC && f->param >= 1.0f)
+		return FALSE;
+
+	f->speed = nextBallisticSpeed(f->speed);
+	Real dist = f->speed;
+	for (Int guard = 0; guard < 3 && dist > 0.0f; ++guard)
+	{
+		if (f->segment == BALLISTIC_CLIMB || f->segment == BALLISTIC_PITCH)
+		{
+			const Real length = (f->segment == BALLISTIC_CLIMB) ? m_climbHeight : m_pitchLength;
+			const Real left = length - f->param;
+			if (dist < left)
+			{
+				f->param += dist;
+				dist = 0.0f;
+			}
+			else
+			{
+				dist -= max(0.0f, left);
+				f->segment = (f->segment == BALLISTIC_CLIMB && m_pitchLength > 0.0f) ? BALLISTIC_PITCH : BALLISTIC_ARC;
+				f->param = 0.0f;
+			}
+		}
+		else
+		{
+			f->param = advanceBallisticArc(f->param, dist);
+			dist = 0.0f;
+		}
+	}
+	getBallisticFlightPoint(*f, pos, nullptr);
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Move the missile one frame along its path: place it directly on the next point, facing along its step. Its
+// physics must not move it again (Hypersonic @fix D-048: the old code left it on the previous point and let the physics
+// integrate the step as velocity, so the drawn position lagged the arc progress by a frame), so the physics velocity
+// is zeroed and gravity cancelled; getBallisticVelocity() gives readers (SAM lead, the fuse) the true motion.
+// 'advance' FALSE holds it at its point (waiting for ignition). At the end of the arc it detonates on the aim point.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::doBallisticFlightState(Bool advance)
+{
+	Object* obj = getObject();
+	if (advance && m_arcSegment == BALLISTIC_ARC && m_arcProgress >= 1.0f)
+	{
+		obj->setPosition(&m_arcEnd);
+		detonate();
+		return;
+	}
+
+	BallisticFlight f;
+	getBallisticFlight(&f);
+	Coord3D here;
+	Vector3 dir;
+	getBallisticFlightPoint(f, &here, &dir);
+	Coord3D next = here;
+	if (advance)
+	{
+		stepBallisticFlight(&f, &next);
+		m_arcSegment = f.segment;
+		m_arcProgress = f.param;
+		m_arcSpeed = f.speed;
+	}
+
+	Vector3 step(next.x - here.x, next.y - here.y, next.z - here.z);
+	if (step.Length2() > 0.0001f)
+		dir = step;
+	orientBallistic(&dir);
+	Matrix3D xform;
+	xform.buildTransformMatrix(Vector3(next.x, next.y, next.z), dir);
+	obj->setTransformMatrix(&xform);
+	updateBallisticDive();
+
+	// Hypersonic @feature split warhead (D-062): past the apex, BallisticAirburstHeight above the aim point, the missile
+	// bursts in the air with its weapon aimed at the aim point (a cluster weapon releases its warheads from here).
+	const Real airburst = getMissileAIUpdateModuleData()->m_ballisticAirburstHeight;
+	if (advance && airburst > 0.0f && m_arcSegment == BALLISTIC_ARC && next.z - m_arcEnd.z <= airburst)
+	{
+		Real kUp, kDown, uApex;
+		getBallisticArcShape(&kUp, &kDown, &uApex);
+		if (m_arcProgress > uApex)
+		{
+			detonateAt(&m_arcEnd);
+			return;
+		}
+	}
+
+	PhysicsBehavior* physics = obj->getPhysics();
+	if (physics == nullptr)
+		return;
+	Coord3D stop = *physics->getVelocity();
+	stop.x = -stop.x;
+	stop.y = -stop.y;
+	stop.z = -stop.z;
+	physics->addVelocityTo(&stop);
+	physics->clearAcceleration();
+	// cancel gravity; as a motive force it also keeps the ground friction's forward drag off near the ground
+	Coord3D lift;
+	lift.x = 0.0f;
+	lift.y = 0.0f;
+	lift.z = -TheGlobalData->m_gravity * physics->getMass();
+	physics->applyMotiveForce(&lift);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @fix (D-048): the arc missile's motion per frame, the step it flies next (zero while it waits on the
+// launcher). The missile stands on the point of its flight state (doBallisticFlightState), climb and pitch-over
+// included (D-051).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::getBallisticVelocity(Coord3D *vel) const
+{
+	vel->zero();
+	if (!isOnBallisticArc() || m_state < ATTACK_NOTURN)
+		return;
+	BallisticFlight f;
+	getBallisticFlight(&f);
+	Coord3D here;
+	Coord3D next;
+	getBallisticFlightPoint(f, &here, nullptr);
+	if (!stepBallisticFlight(&f, &next))
+		return;
+	vel->x = next.x - here.x;
+	vel->y = next.y - here.y;
+	vel->z = next.z - here.z;
+}
+
+//-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::doDeadState()
 {
 	Locomotor* curLoco = getCurLocomotor();
@@ -688,6 +1407,7 @@ UpdateSleepTime MissileAIUpdate::update()
 				m_isTrackingTarget = TRUE;// Remember that I was originally shot at a moving object, so if the
 				// target dies I can do something cool.
 				m_victimID = victim->getID();
+				m_isLeadIntercept = FALSE; // Hypersonic: decoyed, chase the decoy the stock way
 			}
 		}
 	}
@@ -719,14 +1439,26 @@ UpdateSleepTime MissileAIUpdate::update()
 
 		case IGNITION:
 			doIgnitionState();
+			if (m_isBallistic && m_state == ATTACK_NOTURN)
+				doBallisticFlightState(TRUE);	// Hypersonic @feature ballistic arc (D-042): away at once
 			break;
 
 		case ATTACK_NOTURN:
-			doAttackState(false);
+			if (m_isBallistic)
+				doBallisticFlightState(TRUE);	// Hypersonic @feature ballistic arc (D-042)
+			else if (m_isLeadIntercept)
+				doLeadInterceptState(false);	// Hypersonic @feature SAM lead pursuit (D-038)
+			else
+				doAttackState(false);
 			break;
 
 		case ATTACK:
-			doAttackState(true);
+			if (m_isBallistic)
+				doBallisticFlightState(TRUE);	// Hypersonic @feature ballistic arc (D-042)
+			else if (m_isLeadIntercept)
+				doLeadInterceptState(true);	// Hypersonic @feature SAM lead pursuit (D-038)
+			else
+				doAttackState(true);
 			break;
 
 		case KILL:
@@ -742,7 +1474,12 @@ UpdateSleepTime MissileAIUpdate::update()
 			break;
 	}
 
-	/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
+	// Hypersonic @feature ballistic arc (D-042): on its arc the missile is moved by doBallisticFlightState alone; the AI
+	// has no move, and its locomotor must not push it (idle, it would try to hold position).
+	if (m_isBallistic && m_state == LAUNCH)
+		doBallisticFlightState(FALSE);
+	if (!isOnBallisticArc())
+		/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
 
 #if 1
 	// srj sez: doh, why was this never in place? I guess 'cuz so few "smart" missiles ever go in
@@ -818,7 +1555,12 @@ void MissileAIUpdate::projectileNowJammed()
 	getObject()->setModelConditionState(MODELCONDITION_JAMMED);
 
 	Coord3D targetPosition;
-	if( m_isTrackingTarget && getGoalObject() )
+	// Hypersonic @feature a lead-pursuit interceptor (D-038) moves to a position, not to its victim; scatter around the
+	// victim's current position, as a stock tracking missile does, not around the predicted intercept point.
+	const Object *leadVictim = m_isLeadIntercept ? TheGameLogic->findObjectByID( m_victimID ) : nullptr;
+	if( leadVictim != nullptr )
+		targetPosition = *leadVictim->getPosition();
+	else if( m_isTrackingTarget && getGoalObject() )
 		targetPosition = *getGoalObject()->getPosition();
 	else
 		targetPosition = *getGoalPosition();
@@ -838,6 +1580,8 @@ void MissileAIUpdate::projectileNowJammed()
 	aiMoveToPosition( &targetPosition, CMD_FROM_AI );
 
 	m_isTrackingTarget = FALSE;
+	m_isLeadIntercept = FALSE; // Hypersonic: jammed, no more lead pursuit
+	m_isBallistic = FALSE; // Hypersonic: jammed, leave the arc; the locomotor flies it to the scattered point
 	m_originalTargetPos = targetPosition;
 	m_victimID = INVALID_ID;
 }
@@ -854,13 +1598,21 @@ void MissileAIUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 7: Hypersonic @feature m_isLeadIntercept (SAM lead pursuit, D-038)
+	* 8: Hypersonic @feature ballistic arc (D-042)
+	* 9: Hypersonic @feature vertical launch (D-051) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 6;
+  const XferVersion currentVersion = 9;
   XferVersion version = currentVersion;
+	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
+	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
+	// the current version.
+	if( xfer->getXferMode() == XFER_CRC && !m_isLeadIntercept && !m_isBallistic )
+		version = 6;
   xfer->xferVersion( &version, currentVersion );
 
  // extend base class
@@ -923,6 +1675,37 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 
 	if( version>= 6 )
 		xfer->xferBool( &m_isJammed );
+
+	if( version >= 7 )
+		xfer->xferBool( &m_isLeadIntercept );
+
+	if( version >= 8 )
+	{
+		xfer->xferBool( &m_isBallistic );
+		xfer->xferCoord3D( &m_arcStart );
+		xfer->xferCoord3D( &m_arcEnd );
+		xfer->xferReal( &m_arcApexZ );
+		xfer->xferReal( &m_arcProgress );
+		xfer->xferReal( &m_arcSpeed );
+	}
+
+	if( version >= 9 )
+	{
+		xfer->xferInt( &m_arcSegment );
+		xfer->xferCoord3D( &m_climbStart );
+		xfer->xferReal( &m_climbHeight );
+		xfer->xferReal( &m_pitchRadius );
+		xfer->xferReal( &m_pitchLength );
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+	{
+		// an older save: the arc without a climb
+		m_arcSegment = BALLISTIC_ARC;
+		m_climbStart = m_arcStart;
+		m_climbHeight = 0.0f;
+		m_pitchRadius = 0.0f;
+		m_pitchLength = 0.0f;
+	}
 
 }
 

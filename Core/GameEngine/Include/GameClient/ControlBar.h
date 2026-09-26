@@ -416,7 +416,8 @@ enum {
 			};
 enum { MAX_STRUCTURE_INVENTORY_BUTTONS = 10 }; // there are this many physical buttons in "inventory" windows for structures
 enum { MAX_BUILD_QUEUE_BUTTONS = 9 };// physical button count for the build queue
-enum { MAX_SPECIAL_POWER_SHORTCUTS = 11};
+// Hypersonic @feature Iran has 14 side-bar buttons (8 powers + 6 launch buttons, D-040); stock bars use at most 11.
+enum { MAX_SPECIAL_POWER_SHORTCUTS = 16};
 class CommandSet : public Overridable
 {
 
@@ -785,6 +786,10 @@ public:
 	void triggerRadarAttackGlow();
 
 	void drawSpecialPowerShortcutMultiplierText();
+
+	// Hypersonic @feature Launch buttons stay in targeting mode for a salvo (D-046). Client-side only.
+	static Bool isStickyLaunchCommand( const CommandButton *command );	///< a MunitionLaunchPower button
+	static Int countReadyLaunches( const CommandButton *command );		///< ready munitions that button can fire
 
 protected:
 	void updateRadarAttackGlow ();

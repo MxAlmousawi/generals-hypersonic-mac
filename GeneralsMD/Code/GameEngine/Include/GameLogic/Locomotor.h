@@ -139,6 +139,11 @@ public:
 
 	void validate();
 
+	// Hypersonic @feature read access for the SAM lead-intercept profile (Generals Hypersonic D-038)
+	Real getMaxSpeed() const { return m_maxSpeed; }
+	Real getAcceleration() const { return m_acceleration; }
+	LocomotorAppearance getAppearance() const { return m_appearance; }
+
 protected:
 
 

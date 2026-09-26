@@ -758,6 +758,29 @@ Int parseLoadReplay(char *args[], int num)
 	return 1;
 }
 
+#if RTS_ZEROHOUR
+// Hypersonic @feature (Generals Hypersonic D-049) -hypersonicScenario <scenario file> <output folder>: dev test
+// harness. Starts the scenario's skirmish directly (no intro, shell map or menus, muted) and quits when it is done.
+Int parseHypersonicScenario(char *args[], int num)
+{
+	if (num > 2)
+	{
+		TheWritableGlobalData->m_hypersonicScenario = args[1];
+		TheWritableGlobalData->m_hypersonicScenarioOutput = args[2];
+		TheWritableGlobalData->m_shellMapOn = FALSE;
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
+		TheWritableGlobalData->m_animateWindows = FALSE;
+		TheWritableGlobalData->m_audioOn = false;
+		TheWritableGlobalData->m_speechOn = false;
+		TheWritableGlobalData->m_soundsOn = false;
+		TheWritableGlobalData->m_musicOn = false;
+		return 3;
+	}
+	return 1;
+}
+#endif
+
 //=============================================================================
 //=============================================================================
 
@@ -1203,6 +1226,10 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-mod", parseMod },
 	{ "-noshaders", parseNoShaders },
 	{ "-quickstart", parseQuickStart },
+#if RTS_ZEROHOUR
+	// Hypersonic @feature (D-049) Run a dev test scenario: -hypersonicScenario <scenario file> <output folder>
+	{ "-hypersonicScenario", parseHypersonicScenario },
+#endif
 	{ "-useWaveEditor", parseUseWaveEditor },
 
 	// TheSuperHackers @feature bobtista 22/07/2026 Load a save game file from the command line.

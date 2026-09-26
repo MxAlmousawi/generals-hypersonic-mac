@@ -127,6 +127,14 @@ enum SpecialPowerType CPP_11(: Int)
 
 	SPECIAL_BATTLESHIP_BOMBARDMENT,
 
+	// Hypersonic @feature Launch facility side-bar buttons, one per munition type (MunitionLaunchPower, D-039).
+	SPECIAL_MUNITION_LAUNCH_1,
+	SPECIAL_MUNITION_LAUNCH_2,
+	SPECIAL_MUNITION_LAUNCH_3,
+	SPECIAL_MUNITION_LAUNCH_4,
+	SPECIAL_MUNITION_LAUNCH_5,
+	SPECIAL_MUNITION_LAUNCH_6,
+
 	SPECIALPOWER_COUNT,
 	// don't forget to add new strings to SpecialPowerMaskType::s_bitNameList[]
 };

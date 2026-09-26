@@ -64,6 +64,7 @@ DumbProjectileBehaviorModuleData::DumbProjectileBehaviorModuleData() :
 	m_secondHeight(0.0f),
 	m_firstPercentIndent(0.0f),
 	m_secondPercentIndent(0.0f),
+	m_ballisticDrop(FALSE),
 	m_garrisonHitKillCount(0),
 	m_garrisonHitKillFX(nullptr),
 	m_flightPathAdjustDistPerFrame(0.0f)
@@ -86,6 +87,8 @@ void DumbProjectileBehaviorModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "SecondHeight",					INI::parseReal,						nullptr, offsetof( DumbProjectileBehaviorModuleData, m_secondHeight ) },
 		{ "FirstPercentIndent",		INI::parsePercentToReal,	nullptr, offsetof( DumbProjectileBehaviorModuleData, m_firstPercentIndent ) },
 		{ "SecondPercentIndent",	INI::parsePercentToReal,	nullptr, offsetof( DumbProjectileBehaviorModuleData, m_secondPercentIndent ) },
+		// Hypersonic @feature (Generals Hypersonic D-062)
+		{ "BallisticDrop",				INI::parseBool,					nullptr, offsetof( DumbProjectileBehaviorModuleData, m_ballisticDrop ) },
 
 		{ "GarrisonHitKillRequiredKindOf", KindOfMaskType::parseFromINI, nullptr, offsetof( DumbProjectileBehaviorModuleData, m_garrisonHitKillKindof ) },
 		{ "GarrisonHitKillForbiddenKindOf", KindOfMaskType::parseFromINI, nullptr, offsetof( DumbProjectileBehaviorModuleData, m_garrisonHitKillKindofNot ) },
@@ -398,10 +401,51 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature split warhead (D-062): fly the launched path in exactly 'frames' frames instead of at the weapon
+// speed (a cluster weapon staggers its warheads' landings). The path points are recomputed for that many steps; the
+// speed is kept consistent (saved; a load rebuilds the path from the saved step count).
+//-------------------------------------------------------------------------------------------------
+void DumbProjectileBehavior::projectileSetFlightFrames(UnsignedInt frames)
+{
+	if (frames < 2 || m_flightPathSegments <= 0 || m_currentFlightPathStep != 0)
+		return;
+	const Real length = m_flightPathSpeed * (Real)m_flightPathSegments;
+	m_flightPathSegments = (Int)frames;
+	m_flightPathSpeed = length / (Real)frames;
+	if (!calcFlightPath(false))
+		TheGameLogic->destroyObject(getObject());
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 {
 	const DumbProjectileBehaviorModuleData* d = getDumbProjectileBehaviorModuleData();
+
+	// Hypersonic @feature ballistic drop (D-062): the path of a body thrown level from the start that lands on the end:
+	// horizontal progress even per frame, the height falling with the square of the time (level at the start, steepest at
+	// the end). At the weapon speed the horizontal speed is the flight speed; projectileSetFlightFrames may retime it.
+	if (d->m_ballisticDrop)
+	{
+		const Coord3D& a = m_flightPathStart;
+		const Coord3D& b = m_flightPathEnd;
+		if (recalcNumSegments)
+		{
+			const Real horizontal = sqrtf(sqr(b.x - a.x) + sqr(b.y - a.y));
+			m_flightPathSegments = max(2, (Int)ceil(horizontal / m_flightPathSpeed) + 1);
+		}
+		if (m_flightPathSegments < 2)
+			return false;
+		m_flightPath.resize(m_flightPathSegments);
+		for (Int i = 0; i < m_flightPathSegments; ++i)
+		{
+			const Real u = (Real)i / (Real)(m_flightPathSegments - 1);
+			m_flightPath[i].x = a.x + u * (b.x - a.x);
+			m_flightPath[i].y = a.y + u * (b.y - a.y);
+			m_flightPath[i].z = a.z + u * u * (b.z - a.z);
+		}
+		return true;
+	}
 
 	Coord3D controlPoints[4];
 	//First point is us, last point is them

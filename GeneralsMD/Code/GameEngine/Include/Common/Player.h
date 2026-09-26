@@ -356,6 +356,7 @@ public:
 	///< my new command center wants to init his timers to the status quo
 	UnsignedInt getOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *temp);
 	void expressSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt frame );
+	Bool findSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt *frame ) const;	///< Hypersonic @feature (D-039) read-only lookup
 	void addNewSharedSpecialPowerTimer( const SpecialPowerTemplate *temp, UnsignedInt frame );
 
 

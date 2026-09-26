@@ -3574,7 +3574,7 @@ void W3DView::moveAlongWaypointPath(Real milliseconds)
  * impluse, after which the camera vibrates back to its rest position.
  * @todo This should be part of "View", not "W3DView". */
 // ------------------------------------------------------------------------------------------------
-void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType )
+void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType, Real intensityScale )
 {
 	Real angle = GameClientRandomValueReal( 0, 2*PI );
 
@@ -3608,6 +3608,9 @@ void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType )
 			intensity = TheGlobalData->m_shakeCineInsaneIntensity;
 			break;
 	}
+
+	// Hypersonic @feature (Generals Hypersonic D-060) a scaled explosion shakes in proportion to its size
+	intensity *= intensityScale;
 
 	// intensity falls off with distance
 	/// @todo make this 3D once we have the real "lookat" spot
