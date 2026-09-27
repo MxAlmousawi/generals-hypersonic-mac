@@ -32,6 +32,13 @@
 //           Screenshot = <seconds>,  Screenshots = <from> <to> <every msec>
 //           Log = <tag or template> <every msec>
 //         Players are "Iran" (the local player), "Enemy" and "Neutral". Positions are world x y on the ground.
+//
+//         Hypersonic @feature (D-071 AI battle harness)
+//           AIBattle = <Iran difficulty> <Enemy difficulty>   Easy|Medium|Hard: both are skirmish AIs (normal start,
+//             their skirmish scripts, victory check on), the local player is an observer; quits at the first defeat
+//             (or Duration) and writes result.txt; battle.csv gets a line every 60 game seconds
+//           LowDetail = Yes|No                 lowest client detail (Options "Low" and less); default Yes in an AI battle
+//           DrawEvery = <n>                    render only every n-th frame (client only; screenshot frames always)
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
@@ -41,6 +48,7 @@
 
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
+#include "Common/GameLOD.h"
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include "Common/Money.h"
@@ -50,6 +58,7 @@
 #include "Common/PlayerTemplate.h"
 #include "Common/RandomValue.h"
 #include "Common/Science.h"
+#include "Common/ScoreKeeper.h"
 #include "Common/Team.h"
 #include "Common/SpecialPower.h"
 #include "Common/ThingFactory.h"
@@ -75,6 +84,7 @@
 #include "GameLogic/Scripts.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Weapon.h"
 #include "GameNetwork/GameInfo.h"
 
@@ -102,6 +112,25 @@ static Bool is( const AsciiString &s, const char *keyword )
 {
 	return s.compareNoCase( keyword ) == 0;
 }
+
+//-------------------------------------------------------------------------------------------------
+/// Hypersonic @feature (D-071 AI battle harness) Easy|Medium|Hard -> skirmish AI slot state
+static Int aiSlotState( const AsciiString &s )
+{
+	if( is( s, "Easy" ) )
+		return SLOT_EASY_AI;
+	if( is( s, "Medium" ) || is( s, "Normal" ) )
+		return SLOT_MED_AI;
+	return SLOT_BRUTAL_AI;
+}
+
+//-------------------------------------------------------------------------------------------------
+static const char *aiSlotName( Int state )
+{
+	return state == SLOT_EASY_AI ? "Easy" : state == SLOT_MED_AI ? "Medium" : "Hard";
+}
+
+static const Int BATTLE_LINE_FRAMES = 60 * LOGICFRAMES_PER_SECOND;	///< battle.csv: a line every 60 game seconds
 
 //-------------------------------------------------------------------------------------------------
 /// the names of the set bits, joined by '|'
@@ -148,6 +177,13 @@ HypersonicScenario::HypersonicScenario() :
 	m_instantLoad( FALSE ),
 	m_hideUI( TRUE ),
 	m_speedFps( 0 ),
+	m_aiBattle( FALSE ),
+	m_iranSlotState( SLOT_BRUTAL_AI ),
+	m_enemySlotState( SLOT_BRUTAL_AI ),
+	m_lowDetail( -1 ),
+	m_drawEvery( 1 ),
+	m_battle( nullptr ),
+	m_battleStartMs( 0 ),
 	m_iran( nullptr ),
 	m_enemy( nullptr ),
 	m_started( FALSE ),
@@ -173,6 +209,8 @@ HypersonicScenario::~HypersonicScenario()
 		fclose( m_log );
 	if( m_events )
 		fclose( m_events );
+	if( m_battle )
+		fclose( m_battle );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -223,7 +261,15 @@ Bool HypersonicScenario::parseFile( const AsciiString &path )
 		AsciiString token;
 		while( rest.nextToken( &token, " \t\r\n," ) )
 			tokens.push_back( token );
-		if( key.isNotEmpty() )
+		if( is( key, "Map" ) )
+		{
+			// Hypersonic @feature (D-071 AI battle harness) the whole value: stock map paths have spaces
+			AsciiString value( equals + 1 );
+			value.trim();
+			if( value.isNotEmpty() )
+				m_mapName = value;
+		}
+		else if( key.isNotEmpty() )
 			parseLine( tokens, lineNumber );
 	}
 	fclose( file );
@@ -250,6 +296,21 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		m_hideUI = isYes( tokens[1] );
 	else if( is( key, "Speed" ) && count > 1 )
 		m_speedFps = is( tokens[1], "max" ) ? 0 : atoi( tokens[1].str() );
+	// Hypersonic @feature (D-071 AI battle harness)
+	else if( is( key, "AIBattle" ) && count > 2 )
+	{
+		m_aiBattle = TRUE;
+		m_iranSlotState = aiSlotState( tokens[1] );
+		m_enemySlotState = aiSlotState( tokens[2] );
+	}
+	else if( is( key, "LowDetail" ) && count > 1 )
+		m_lowDetail = isYes( tokens[1] ) ? 1 : 0;
+	else if( is( key, "DrawEvery" ) && count > 1 )
+	{
+		m_drawEvery = atoi( tokens[1].str() );
+		if( m_drawEvery < 1 )
+			m_drawEvery = 1;
+	}
 	else if( is( key, "At" ) && count > 2 )
 	{
 		Command cmd;
@@ -383,22 +444,62 @@ void HypersonicScenario::startGame()
 	TheSkirmishGameInfo->setLocalIP( 0 );
 	TheSkirmishGameInfo->enterGame();
 
-	GameSlot iran;
-	iran.setState( SLOT_PLAYER, UnicodeString( L"Iran" ) );
-	iran.setName( UnicodeString( L"Iran" ) );
-	iran.setColor( 0 );
-	iran.setPlayerTemplate( iranTemplate );
-	iran.setStartPos( 0 );
-	iran.setTeamNumber( -1 );
-	TheSkirmishGameInfo->setSlot( 0, iran );
+	if( m_aiBattle )
+	{
+		// Hypersonic @feature (D-071 AI battle harness) slot 0: the local human as an observer (no start position,
+		// no objects, not counted by the victory check); slot 1: Iran AI; slot 2: enemy AI, like the skirmish menu
+		GameSlot observer;
+		observer.setState( SLOT_PLAYER, UnicodeString( L"Observer" ) );
+		observer.setName( UnicodeString( L"Observer" ) );
+		observer.setColor( 2 );
+		observer.setPlayerTemplate( PLAYERTEMPLATE_OBSERVER );
+		observer.setStartPos( -1 );
+		observer.setTeamNumber( -1 );
+		TheSkirmishGameInfo->setSlot( 0, observer );
 
-	GameSlot enemy;
-	enemy.setState( SLOT_EASY_AI );
-	enemy.setColor( 1 );
-	enemy.setPlayerTemplate( enemyTemplate );
-	enemy.setStartPos( 1 );
-	enemy.setTeamNumber( -1 );
-	TheSkirmishGameInfo->setSlot( 1, enemy );
+		GameSlot iranAI;
+		iranAI.setState( (SlotState)m_iranSlotState );
+		iranAI.setColor( 0 );
+		iranAI.setPlayerTemplate( iranTemplate );
+		iranAI.setStartPos( 0 );
+		iranAI.setTeamNumber( -1 );
+		TheSkirmishGameInfo->setSlot( 1, iranAI );
+
+		GameSlot enemyAI;
+		enemyAI.setState( (SlotState)m_enemySlotState );
+		enemyAI.setColor( 1 );
+		enemyAI.setPlayerTemplate( enemyTemplate );
+		enemyAI.setStartPos( 1 );
+		enemyAI.setTeamNumber( -1 );
+		TheSkirmishGameInfo->setSlot( 2, enemyAI );
+
+		if( m_lowDetail != 0 )
+			applyLowDetail();
+		// the fps-based dynamic detail also scales slow deaths and debris (logic): keep it at the full level
+		TheWritableGlobalData->m_enableDynamicLOD = FALSE;
+	}
+	else
+	{
+		GameSlot iran;
+		iran.setState( SLOT_PLAYER, UnicodeString( L"Iran" ) );
+		iran.setName( UnicodeString( L"Iran" ) );
+		iran.setColor( 0 );
+		iran.setPlayerTemplate( iranTemplate );
+		iran.setStartPos( 0 );
+		iran.setTeamNumber( -1 );
+		TheSkirmishGameInfo->setSlot( 0, iran );
+
+		GameSlot enemy;
+		enemy.setState( SLOT_EASY_AI );
+		enemy.setColor( 1 );
+		enemy.setPlayerTemplate( enemyTemplate );
+		enemy.setStartPos( 1 );
+		enemy.setTeamNumber( -1 );
+		TheSkirmishGameInfo->setSlot( 1, enemy );
+
+		if( m_lowDetail == 1 )
+			applyLowDetail();
+	}
 
 	TheSkirmishGameInfo->setSeed( m_seed );
 	TheSkirmishGameInfo->setStartingCash( TheMultiplayerSettings->getDefaultStartingMoney() );
@@ -406,7 +507,14 @@ void HypersonicScenario::startGame()
 	TheSkirmishGameInfo->setMap( m_mapName );
 	const MapMetaData *md = TheMapCache ? TheMapCache->findMap( m_mapName ) : nullptr;
 	if( md == nullptr )
-		event( "WARNING map %s is not in the map cache", m_mapName.str() );
+	{
+		event( "%s map %s is not in the map cache", m_aiBattle ? "ERROR" : "WARNING", m_mapName.str() );
+		if( m_aiBattle )	// Hypersonic @feature (D-071 AI battle harness) no skirmish sides, nothing to measure
+		{
+			TheGameEngine->setQuitting( TRUE );
+			return;
+		}
+	}
 	TheSkirmishGameInfo->setMapCRC( md ? md->m_CRC : 0 );
 	TheSkirmishGameInfo->setMapSize( md ? md->m_filesize : 0 );
 
@@ -419,7 +527,48 @@ void HypersonicScenario::startGame()
 	msg->appendIntegerArgument( DIFFICULTY_NORMAL );
 	msg->appendIntegerArgument( 0 );
 	msg->appendIntegerArgument( LOGICFRAMES_PER_SECOND );
-	event( "starting %s, Iran vs %s, %d frames", m_mapName.str(), m_enemyFaction.str(), m_durationFrames );
+	if( m_aiBattle )
+		event( "starting AI battle on %s: Iran AI (%s) vs %s AI (%s), %d frames", m_mapName.str(), aiSlotName( m_iranSlotState ),
+			m_enemyFaction.str(), aiSlotName( m_enemySlotState ), m_durationFrames );
+	else
+		event( "starting %s, Iran vs %s, %d frames", m_mapName.str(), m_enemyFaction.str(), m_durationFrames );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-071 AI battle harness) LowDetail: the Options menu "Low" detail preset and less, client
+// settings only (not saved to the options file). Trees stay as the preset has them.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::applyLowDetail()
+{
+	Bool applied = FALSE;
+	if( TheGameLODManager )
+	{
+		// the "Low" preset with everything optional off, applied like the Options menu does (shadows re-allocated)
+		StaticGameLODInfo &low = TheGameLODManager->m_staticGameLODInfo[STATIC_GAME_LOD_LOW];
+		low.m_useShadowVolumes = FALSE;
+		low.m_useShadowDecals = FALSE;
+		low.m_useCloudMap = FALSE;
+		low.m_useLightMap = FALSE;
+		low.m_showSoftWaterEdge = FALSE;
+		low.m_useTreeSway = FALSE;
+		low.m_useHeatEffects = FALSE;
+		applied = TheGameLODManager->setStaticLODLevel( STATIC_GAME_LOD_LOW );
+	}
+	if( !applied )
+	{
+		// static LOD disabled or already "Low": the same values directly
+		TheWritableGlobalData->m_useShadowVolumes = FALSE;
+		TheWritableGlobalData->m_useShadowDecals = FALSE;
+		TheWritableGlobalData->m_useCloudMap = FALSE;
+		TheWritableGlobalData->m_useLightMap = FALSE;
+		TheWritableGlobalData->m_useTreeSway = FALSE;
+		TheWritableGlobalData->m_useHeatEffects = FALSE;
+	}
+	TheWritableGlobalData->m_enableBehindBuildingMarkers = FALSE;
+	TheWritableGlobalData->m_useFX = FALSE;	// no particles (like -noFX)
+	event( "low detail: static LOD %s, texture reduction %d, shadows, particles and heat effects off",
+		TheGameLODManager ? TheGameLODManager->getStaticGameLODLevelName( TheGameLODManager->getStaticLODLevel() ) : "?",
+		TheGlobalData->m_textureReductionFactor );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -428,6 +577,41 @@ void HypersonicScenario::startGame()
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::onGameStarted()
 {
+	if( m_aiBattle )
+	{
+		// Hypersonic @feature (D-071 AI battle harness) keep the AIs, their scripts, start buildings and the shroud
+		m_iran = ThePlayerList->getPlayerFromSlotIndex( 1 );
+		m_enemy = ThePlayerList->getPlayerFromSlotIndex( 2 );
+		m_started = TRUE;
+		const Player *local = ThePlayerList->getLocalPlayer();
+		event( "game started: AI battle, Iran player %d (%s, %s), enemy player %d (%s, %s), local player %d (observer: %s)",
+			m_iran ? m_iran->getPlayerIndex() : -1,
+			m_iran && m_iran->getPlayerTemplate() ? m_iran->getPlayerTemplate()->getName().str() : "?",
+			m_iran && m_iran->getPlayerType() == PLAYER_COMPUTER ? "AI" : "NOT AI",
+			m_enemy ? m_enemy->getPlayerIndex() : -1,
+			m_enemy && m_enemy->getPlayerTemplate() ? m_enemy->getPlayerTemplate()->getName().str() : "?",
+			m_enemy && m_enemy->getPlayerType() == PLAYER_COMPUTER ? "AI" : "NOT AI",
+			local ? local->getPlayerIndex() : -1, local && local->isPlayerObserver() ? "yes" : "NO" );
+		if( m_iran == nullptr || m_enemy == nullptr )
+			event( "ERROR AI battle: Iran or enemy player missing" );
+
+		AsciiString battlePath;
+		battlePath.format( "%s\\battle.csv", m_outputDir.str() );
+		m_battle = fopen( battlePath.str(), "w" );
+		m_battleStartMs = timeGetTime();
+		if( m_battle )
+		{
+			fprintf( m_battle, "time_min,wall_s,"
+				"iran_money,iran_units,iran_buildings,iran_units_killed,iran_units_lost,iran_buildings_killed,iran_buildings_lost,"
+				"enemy_money,enemy_units,enemy_buildings,enemy_units_killed,enemy_units_lost,enemy_buildings_killed,enemy_buildings_lost\n" );
+			fflush( m_battle );
+		}
+
+		while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame < 0 )
+			runCommand( m_commands[m_nextCommand++] );
+		return;
+	}
+
 	m_iran = ThePlayerList->getLocalPlayer();
 	m_enemy = nullptr;
 	for( Int index = 0; index < ThePlayerList->getPlayerCount(); ++index )
@@ -798,6 +982,125 @@ void HypersonicScenario::logicUpdate()
 	while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame <= frame )
 		runCommand( m_commands[m_nextCommand++] );
 	writeLog();
+
+	// Hypersonic @feature (D-071 AI battle harness) a line every 60 game seconds; quit at the first defeat
+	// (VictoryConditions has updated this frame, just before this call)
+	if( m_aiBattle && m_iran && m_enemy )
+	{
+		if( frame == 0 )
+			m_battleStartMs = timeGetTime();
+		if( frame > 0 && frame % BATTLE_LINE_FRAMES == 0 )
+			writeBattleLine();
+
+		const Bool iranWon = TheVictoryConditions->hasAchievedVictory( m_iran );
+		const Bool enemyWon = TheVictoryConditions->hasAchievedVictory( m_enemy );
+		const Bool bothLost = TheVictoryConditions->hasBeenDefeated( m_iran ) && TheVictoryConditions->hasBeenDefeated( m_enemy );
+		if( iranWon || enemyWon || bothLost )
+			finish( iranWon ? "Iran" : enemyWon ? "Enemy" : "none (both defeated)" );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-071 AI battle harness) living units (infantry, vehicles, aircraft; no projectiles) and
+// finished buildings of the two players.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::countObjects( BattleStats *iran, BattleStats *enemy ) const
+{
+	iran->m_units = iran->m_buildings = 0;
+	enemy->m_units = enemy->m_buildings = 0;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		const Player *owner = obj->getControllingPlayer();
+		BattleStats *stats = owner == m_iran ? iran : owner == m_enemy ? enemy : nullptr;
+		if( stats == nullptr || obj->isEffectivelyDead() )
+			continue;
+		if( obj->isKindOf( KINDOF_STRUCTURE ) )
+		{
+			if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+				++stats->m_buildings;
+		}
+		else if( !obj->isKindOf( KINDOF_PROJECTILE ) &&
+			( obj->isKindOf( KINDOF_INFANTRY ) || obj->isKindOf( KINDOF_VEHICLE ) || obj->isKindOf( KINDOF_AIRCRAFT ) ) )
+		{
+			++stats->m_units;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeBattleLine()
+{
+	if( m_battle == nullptr || m_iran == nullptr || m_enemy == nullptr )
+		return;
+	BattleStats stats[2];
+	countObjects( &stats[0], &stats[1] );
+	Player *players[2] = { m_iran, m_enemy };
+	fprintf( m_battle, "%.1f,%.0f", (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f,
+		(Real)( timeGetTime() - m_battleStartMs ) / 1000.0f );
+	for( Int i = 0; i < 2; ++i )
+	{
+		ScoreKeeper *score = players[i]->getScoreKeeper();
+		fprintf( m_battle, ",%u,%d,%d,%d,%d,%d,%d", players[i]->getMoney()->countMoney(), stats[i].m_units, stats[i].m_buildings,
+			score->getTotalUnitsDestroyed(), score->getTotalUnitsLost(), score->getTotalBuildingsDestroyed(), score->getTotalBuildingsLost() );
+	}
+	fprintf( m_battle, "\n" );
+	fflush( m_battle );
+}
+
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeResult( const char *winner )
+{
+	AsciiString path;
+	path.format( "%s\\result.txt", m_outputDir.str() );
+	FILE *file = fopen( path.str(), "w" );
+	if( file == nullptr )
+		return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const Real gameSeconds = (Real)frame / LOGICFRAMES_PER_SECOND;
+	const Real wallSeconds = (Real)( timeGetTime() - m_battleStartMs ) / 1000.0f;
+	fprintf( file, "winner %s\n", winner );
+	fprintf( file, "game_time_min %.2f\n", gameSeconds / 60.0f );
+	fprintf( file, "frames %u\n", frame );
+	fprintf( file, "real_time_s %.0f\n", wallSeconds );
+	fprintf( file, "speed_game_s_per_real_s %.2f\n", wallSeconds > 0.0f ? gameSeconds / wallSeconds : 0.0f );
+	fprintf( file, "map %s\n", m_mapName.str() );
+	fprintf( file, "iran FactionIran %s\n", aiSlotName( m_iranSlotState ) );
+	fprintf( file, "enemy %s %s\n", m_enemyFaction.str(), aiSlotName( m_enemySlotState ) );
+	if( m_iran && m_enemy )
+	{
+		BattleStats stats[2];
+		countObjects( &stats[0], &stats[1] );
+		Player *players[2] = { m_iran, m_enemy };
+		fprintf( file, "\n%-18s %10s %10s\n", "stat", "Iran", "Enemy" );
+		ScoreKeeper *a = players[0]->getScoreKeeper();
+		ScoreKeeper *b = players[1]->getScoreKeeper();
+		fprintf( file, "%-18s %10d %10d\n", "units_built", a->getTotalUnitsBuilt(), b->getTotalUnitsBuilt() );
+		fprintf( file, "%-18s %10d %10d\n", "units_lost", a->getTotalUnitsLost(), b->getTotalUnitsLost() );
+		fprintf( file, "%-18s %10d %10d\n", "units_killed", a->getTotalUnitsDestroyed(), b->getTotalUnitsDestroyed() );
+		fprintf( file, "%-18s %10d %10d\n", "buildings_built", a->getTotalBuildingsBuilt(), b->getTotalBuildingsBuilt() );
+		fprintf( file, "%-18s %10d %10d\n", "buildings_lost", a->getTotalBuildingsLost(), b->getTotalBuildingsLost() );
+		fprintf( file, "%-18s %10d %10d\n", "buildings_killed", a->getTotalBuildingsDestroyed(), b->getTotalBuildingsDestroyed() );
+		fprintf( file, "%-18s %10d %10d\n", "money_earned", a->getTotalMoneyEarned(), b->getTotalMoneyEarned() );
+		fprintf( file, "%-18s %10d %10d\n", "money_spent", a->getTotalMoneySpent(), b->getTotalMoneySpent() );
+		fprintf( file, "%-18s %10u %10u\n", "money_now", players[0]->getMoney()->countMoney(), players[1]->getMoney()->countMoney() );
+		fprintf( file, "%-18s %10d %10d\n", "units_alive", stats[0].m_units, stats[1].m_units );
+		fprintf( file, "%-18s %10d %10d\n", "buildings_alive", stats[0].m_buildings, stats[1].m_buildings );
+
+		// what each side has at the end
+		for( Int i = 0; i < 2; ++i )
+		{
+			std::map<AsciiString, Int> alive;
+			for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+				if( obj->getControllingPlayer() == players[i] && !obj->isEffectivelyDead() && !obj->isKindOf( KINDOF_PROJECTILE ) )
+					++alive[obj->getTemplate()->getName()];
+			fprintf( file, "\n%s objects alive at the end:\n", i == 0 ? "Iran" : "Enemy" );
+			for( std::map<AsciiString, Int>::const_iterator it = alive.begin(); it != alive.end(); ++it )
+				fprintf( file, "  %s x%d\n", it->first.str(), it->second );
+		}
+	}
+	fclose( file );
+	event( "AI battle over: winner %s at %.1f min (%.2f game s per real s)", winner, gameSeconds / 60.0f,
+		wallSeconds > 0.0f ? gameSeconds / wallSeconds : 0.0f );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -859,9 +1162,24 @@ void HypersonicScenario::takeScreenshot()
 }
 
 //-------------------------------------------------------------------------------------------------
-void HypersonicScenario::finish()
+void HypersonicScenario::finish( const char *winner )
 {
+	if( m_finished )
+		return;
 	m_finished = TRUE;
+	if( m_aiBattle )
+	{
+		// Hypersonic @feature (D-071 AI battle harness)
+		if( winner == nullptr || TheGameLogic->getFrame() % BATTLE_LINE_FRAMES != 0 )	// a timeout comes before that frame's logic line
+			writeBattleLine();
+		writeResult( winner ? winner : "none (timeout)" );
+		if( m_battle )
+		{
+			fclose( m_battle );
+			m_battle = nullptr;
+		}
+		TheWritableGlobalData->m_disableRender = FALSE;
+	}
 	event( "done: %d screenshots", m_shotCount );
 	AsciiString donePath;
 	donePath.format( "%s\\done.txt", m_outputDir.str() );
@@ -913,12 +1231,19 @@ void HypersonicScenario::clientUpdate()
 	}
 
 	const Int frame = (Int)TheGameLogic->getFrame();
+	Bool shot = FALSE;
 	if( m_nextShot < m_shotFrames.size() && m_shotFrames[m_nextShot] <= frame )
 	{
 		takeScreenshot();
+		shot = TRUE;
 		while( m_nextShot < m_shotFrames.size() && m_shotFrames[m_nextShot] <= frame )
 			++m_nextShot;
 	}
+
+	// Hypersonic @feature (D-071 AI battle harness) DrawEvery: skip rendering (client only) except every n-th frame
+	// and screenshot frames
+	if( m_drawEvery > 1 )
+		TheWritableGlobalData->m_disableRender = !shot && ( frame % m_drawEvery ) != 0;
 
 	if( frame >= m_durationFrames )
 	{

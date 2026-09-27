@@ -2049,7 +2049,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 
 				// Hypersonic @feature (D-049) the dev test harness places its own objects
-				if (TheHypersonicScenario == nullptr)
+				// Hypersonic @feature (D-071 AI battle harness) except in an AI battle (normal start)
+				if (TheHypersonicScenario == nullptr || TheHypersonicScenario->isAIBattle())
 					placeNetworkBuildingsForPlayer(i, slot, player, pt);
 			}
 
@@ -3922,7 +3923,8 @@ void GameLogic::update()
 	TheWeaponStore->UPDATE();
 	TheLocomotorStore->UPDATE();
 	// Hypersonic @feature (D-049) no victory or defeat in a dev test scenario
-	if (TheHypersonicScenario == nullptr)
+	// Hypersonic @feature (D-071 AI battle harness) except in an AI battle
+	if (TheHypersonicScenario == nullptr || TheHypersonicScenario->isAIBattle())
 		TheVictoryConditions->UPDATE();
 
 	{

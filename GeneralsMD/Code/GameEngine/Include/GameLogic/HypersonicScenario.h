@@ -23,6 +23,9 @@
 //         scenario file: setup (money, sciences, upgrades, objects, magazines), timed actions, camera keyframes,
 //         screenshots and a CSV log of object values, and quits after its duration. Without the flag
 //         TheHypersonicScenario stays null and nothing here runs.
+//         Hypersonic @feature (D-071 AI battle harness) AIBattle = <Iran difficulty> <Enemy difficulty>: instead, Iran and
+//         the enemy are both skirmish AI players with their normal start and scripts on a stock map, the local player
+//         only observes, the victory check runs, and the game quits when one side is defeated (result.txt, battle.csv).
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
@@ -51,6 +54,7 @@ public:
 	void clientUpdate();			///< client: start of each GameClient::update: UI, camera, screenshots, quit
 
 	Bool isInstantLoad() const { return m_instantLoad; }
+	Bool isAIBattle() const { return m_aiBattle; }	///< Hypersonic @feature (D-071 AI battle harness) a normal skirmish between two AIs
 	const AsciiString &getMapName() const { return m_mapName; }
 
 private:
@@ -102,7 +106,18 @@ private:
 		const Coord3D &pos, Real angleDegrees );
 	void applyCamera();
 	void takeScreenshot();
-	void finish();
+	void finish( const char *winner = nullptr );
+
+	// Hypersonic @feature (D-071 AI battle harness)
+	struct BattleStats
+	{
+		Int m_units;
+		Int m_buildings;
+	};
+	void countObjects( BattleStats *iran, BattleStats *enemy ) const;
+	void writeBattleLine();
+	void writeResult( const char *winner );
+	void applyLowDetail();
 
 	AsciiString									m_scenarioFile;
 	AsciiString									m_outputDir;
@@ -113,6 +128,14 @@ private:
 	Bool												m_instantLoad;
 	Bool												m_hideUI;
 	Int													m_speedFps;					///< Speed: render/logic frame limit, 0 = none (as fast as possible)
+	// Hypersonic @feature (D-071 AI battle harness)
+	Bool												m_aiBattle;					///< AIBattle: both sides are skirmish AIs, the local player observes
+	Int													m_iranSlotState;		///< SlotState of the Iran AI (SLOT_EASY_AI, SLOT_MED_AI, SLOT_BRUTAL_AI)
+	Int													m_enemySlotState;
+	Int													m_lowDetail;				///< LowDetail: -1 not given (AI battle: yes), 0 no, 1 yes
+	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
+	FILE*												m_battle;						///< battle.csv
+	UnsignedInt									m_battleStartMs;		///< timeGetTime() at the first logic frame (real time of the game)
 
 	std::vector<Command>				m_commands;			///< in file order; timed ones run when their frame comes
 	std::vector<CameraKey>			m_cameraKeys;		///< sorted by frame
