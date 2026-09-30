@@ -85,6 +85,7 @@
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/HypersonicScenario.h"
+#include "GameLogic/HypersonicCRCLog.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -2709,6 +2710,19 @@ void GameLogic::processCommandList( CommandList *list )
 					player?player->getPlayerDisplayName().str():L"<NONE>", crcIt->second));
 			}
 #endif // DEBUG_LOGGING
+			// Hypersonic @feature D-091 write the reported CRCs (only with the hypersonic_crc_log.txt marker)
+			{
+				Int crcPlayers[MAX_SLOTS * 2];
+				UnsignedInt crcValues[MAX_SLOTS * 2];
+				Int crcCount = 0;
+				for (CachedCRCMap::const_iterator crcIt = m_cachedCRCs.begin(); crcIt != m_cachedCRCs.end() && crcCount < MAX_SLOTS * 2; ++crcIt)
+				{
+					crcPlayers[crcCount] = crcIt->first;
+					crcValues[crcCount] = crcIt->second;
+					++crcCount;
+				}
+				HypersonicCRCLog::logMismatch(m_frame, crcCount, crcPlayers, crcValues, numPlayers);
+			}
 			TheNetwork->setSawCRCMismatch();
 		}
 	}
@@ -3689,6 +3703,9 @@ extern __int64 Total_Create_Render_Obj_Time;
 extern __int64 Total_Load_3D_Assets;
 #endif
 
+// Hypersonic @feature D-091: set by update() around a network CRC so getCRC() may log it
+static Bool s_hypersonicCRCLogRequest = FALSE;
+
 // ------------------------------------------------------------------------------------------------
 /** Update all objects in the world by invoking their update() methods. */
 // ------------------------------------------------------------------------------------------------
@@ -3775,7 +3792,12 @@ void GameLogic::update()
 
 	if (generateForSolo || generateForMP)
 	{
+		// Hypersonic @feature D-091 network CRC log (only with the hypersonic_crc_log.txt marker)
+		s_hypersonicCRCLogRequest = generateForMP;
 		m_CRC = getCRC( CRC_RECALC );
+		s_hypersonicCRCLogRequest = FALSE;
+		if (generateForMP)
+			HypersonicCRCLog::noteLocalCRC( m_frame, m_CRC );
 		bool isPlayback = (TheRecorder && TheRecorder->isPlaybackMode());
 
 		GameMessage *msg = newInstance(GameMessage)(GameMessage::MSG_LOGIC_CRC);
@@ -4164,6 +4186,7 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	LatchRestore<Bool> latch(inCRCGen, !isInGameLogicUpdate());
 
 	XferCRC *xferCRC;
+	HypersonicCRCLog *crcLog = nullptr;	// Hypersonic D-091: records what is hashed; same CRC
 	AsciiString marker;
 	if (deepCRCFileName.isNotEmpty())
 	{
@@ -4188,7 +4211,15 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 		else
 #endif // DEBUG_CRC
 		{
-			xferCRC = NEW XferCRC;
+			if (s_hypersonicCRCLogRequest && isInGameLogicUpdate() && HypersonicCRCLog::wantFrame(m_frame))
+			{
+				crcLog = NEW HypersonicCRCLog(m_frame);
+				xferCRC = crcLog;
+			}
+			else
+			{
+				xferCRC = NEW XferCRC;
+			}
 			crcName = "lightCRC";
 		}
 		xferCRC->open(crcName);
@@ -4204,9 +4235,13 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 
 	marker = "MARKER:Objects";
 	xferCRC->xferAsciiString(&marker);
+	if (crcLog)
+		crcLog->record("S", "MARKER:Objects");
 	for( obj = m_objList; obj; obj=obj->getNextObject() )
 	{
 		xferCRC->xferSnapshot( obj );
+		if (crcLog)
+			crcLog->recordObject( obj );
 	}
 	UnsignedInt seed = GetGameLogicRandomSeedCRC();
 	if (isInGameLogicUpdate())
@@ -4222,9 +4257,25 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	{
 		xferCRC->xferUnsignedInt( &seed );
 	}
+	if (crcLog)
+	{
+		char seedText[64];
+		sprintf(seedText, "seed seedcrc=%08X", (unsigned)seed);
+		crcLog->record("S", seedText);
+	}
 	marker = "MARKER:ThePartitionManager";
 	xferCRC->xferAsciiString(&marker);
+	if (crcLog)
+	{
+		crcLog->record("S", "MARKER:ThePartitionManager");
+		crcLog->beginChunks("ThePartitionManager");
+	}
 	xferCRC->xferSnapshot( ThePartitionManager );
+	if (crcLog)
+	{
+		crcLog->endChunks();
+		crcLog->record("S", "end=ThePartitionManager");
+	}
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after partition manager for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
@@ -4246,7 +4297,17 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 
 	marker = "MARKER:ThePlayerList";
 	xferCRC->xferAsciiString(&marker);
+	if (crcLog)
+	{
+		crcLog->record("S", "MARKER:ThePlayerList");
+		crcLog->beginPlayers();
+	}
 	xferCRC->xferSnapshot( ThePlayerList );
+	if (crcLog)
+	{
+		crcLog->endPlayers();
+		crcLog->record("S", "end=ThePlayerList");
+	}
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after PlayerList for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
@@ -4254,7 +4315,17 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 
 	marker = "MARKER:TheAI";
 	xferCRC->xferAsciiString(&marker);
+	if (crcLog)
+	{
+		crcLog->record("S", "MARKER:TheAI");
+		crcLog->beginChunks("TheAI");
+	}
 	xferCRC->xferSnapshot( TheAI );
+	if (crcLog)
+	{
+		crcLog->endChunks();
+		crcLog->record("S", "end=TheAI");
+	}
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after AI for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
@@ -4270,6 +4341,9 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	xferCRC->close();
 
 	UnsignedInt theCRC = xferCRC->getCRC();
+
+	if (crcLog)
+		crcLog->finish(theCRC, seed);
 
 	delete xferCRC;
 	xferCRC = nullptr;
