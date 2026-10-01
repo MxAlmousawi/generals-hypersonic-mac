@@ -25,6 +25,7 @@
 
 #include "Common/Money.h"
 #include "Common/Player.h"
+#include "Common/RandomValue.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -52,6 +53,9 @@ MissileLaunchSiteUpdateModuleData::MissileLaunchSiteUpdateModuleData()
 	m_exitFrames = 0;
 	m_prepareFrames = 0;
 	m_launchFrames = 0;
+	m_launchHoldMinFrames = 0;
+	m_launchHoldMaxFrames = 0;
+	m_postLaunchFrames = 0;
 	m_returnFrames = 0;
 	m_loadFrames = 0;
 	m_regenerateFrames = 0;
@@ -87,6 +91,9 @@ void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "ExitTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_exitFrames ) },
 		{ "PrepareTime",						INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_prepareFrames ) },
 		{ "LaunchTime",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchFrames ) },
+		{ "LaunchHoldMin",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchHoldMinFrames ) },	// Hypersonic @feature D-084
+		{ "LaunchHoldMax",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchHoldMaxFrames ) },	// Hypersonic @feature D-084
+		{ "PostLaunchHold",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_postLaunchFrames ) },		// Hypersonic @feature D-084
 		{ "ReturnTime",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_returnFrames ) },
 		{ "LoadTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_loadFrames ) },
 		{ "RegenerateTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_regenerateFrames ) },
@@ -411,6 +418,16 @@ void MissileLaunchSiteUpdate::startPhase( Site &site, Int phase )
 		case PHASE_EXIT:		site.m_framesLeft = data->m_exitFrames; break;
 		case PHASE_PREPARE:	site.m_framesLeft = data->m_prepareFrames; break;
 		case PHASE_LAUNCH:	site.m_framesLeft = data->m_launchFrames; break;
+		case PHASE_HOLD:
+		{
+			// Hypersonic @feature D-084: a random wait on the pad before ignition, drawn per sortie from the synced
+			// logic random stream (every client draws the same number)
+			UnsignedInt lo = data->m_launchHoldMinFrames;
+			UnsignedInt hi = data->m_launchHoldMaxFrames > lo ? data->m_launchHoldMaxFrames : lo;
+			site.m_framesLeft = hi > lo ? (UnsignedInt)GameLogicRandomValue( (Int)lo, (Int)hi ) : lo;
+			break;
+		}
+		case PHASE_POST_LAUNCH:	site.m_framesLeft = data->m_postLaunchFrames; break;	// Hypersonic @feature D-084
 		default:						site.m_framesLeft = data->m_returnFrames; break;
 	}
 }
@@ -504,11 +521,28 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 			break;
 		}
 		case PHASE_PREPARE:
+			// Hypersonic @feature D-084: erected; hold a random time before ignition (no hold configured: straight on)
+			if( data->m_launchHoldMinFrames > 0 || data->m_launchHoldMaxFrames > 0 )
+				startPhase( site, PHASE_HOLD );
+			else
+				startPhase( site, PHASE_LAUNCH );
+			break;
+		case PHASE_HOLD:
 			startPhase( site, PHASE_LAUNCH );
 			break;
 		case PHASE_LAUNCH:
 		{
 			fireMissile( site, launcher );
+			// Hypersonic @feature D-084: stay erected on the pad a moment after the missile leaves
+			if( data->m_postLaunchFrames > 0 )
+			{
+				startPhase( site, PHASE_POST_LAUNCH );
+				break;
+			}
+		}
+		// fall through: no post-launch hold
+		case PHASE_POST_LAUNCH:
+		{
 			if( ai != nullptr )
 			{
 				ai->recenterTurret( TURRET_MAIN );

@@ -54,6 +54,9 @@ static const Real LEVEL_OFF_LOOKAHEAD_FRAMES = LOGICFRAMES_PER_SECOND * 3.0f;
 // safety: a flight longer than this many times the straight route (plus a margin) ends where the drone is
 static const Real MAX_FLIGHT_ROUTE_FACTOR = 3.0f;
 static const UnsignedInt MAX_FLIGHT_MARGIN_FRAMES = LOGICFRAMES_PER_SECOND * 30;
+// Hypersonic @feature smooth dive (D-090): the early (lead-in) dive start only once the drone is no longer climbing
+// (a target close to the launcher keeps the old start: the impact point DiveAngle below the horizon)
+static const Real DIVE_LEAD_MAX_CLIMB = PI / 36.0f;	// 5 degrees
 
 //-------------------------------------------------------------------------------------------------
 static Real clampReal( Real v, Real lo, Real hi )
@@ -85,6 +88,7 @@ CruiseFlightUpdateModuleData::CruiseFlightUpdateModuleData()
 	m_diveAngle = PI * 35.0f / 180.0f;
 	m_pitchRate = PI / 6.0f / LOGICFRAMES_PER_SECOND;	// 30 degrees per second
 	m_turnRate = PI / 4.0f / LOGICFRAMES_PER_SECOND;	// 45 degrees per second
+	m_diveEaseFrames = 0;
 	m_prepareFrames = 0;
 	m_warhead = nullptr;
 	m_boostFrames = 0;
@@ -110,6 +114,7 @@ void CruiseFlightUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "DiveAngle",					INI::parseAngleReal,						nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveAngle ) },
 		{ "PitchRate",					INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_pitchRate ) },
 		{ "TurnRate",						INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_turnRate ) },
+		{ "DiveEaseTime",				INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveEaseFrames ) },	// Hypersonic @feature (D-090)
 		{ "LaunchPrepareTime",	INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_prepareFrames ) },
 		{ "Warhead",						INI::parseWeaponTemplate,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_warhead ) },
 		{ "BoostTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_boostFrames ) },
@@ -136,6 +141,7 @@ CruiseFlightUpdate::CruiseFlightUpdate( Thing *thing, const ModuleData* moduleDa
 	m_climbAngle = data->m_climbAngle;
 	m_yaw = 0.0f;
 	m_pitch = 0.0f;
+	m_pitchSpeed = 0.0f;
 	m_boostFramesLeft = 0;
 	m_speedUpgrade = nullptr;
 	if( data->m_speedUpgradeName.isNotEmpty() && TheUpgradeCenter != nullptr )
@@ -264,6 +270,7 @@ void CruiseFlightUpdate::startFlight()
 	m_yaw = (Real)atan2( forward.Y, forward.X );
 	Real horizontal = sqrtf( forward.X * forward.X + forward.Y * forward.Y );
 	m_pitch = (Real)atan2( forward.Z, horizontal );
+	m_pitchSpeed = 0.0f;
 
 	// safety limit on the flight time: the straight route, climbing to the highest terrain on it + the clearance
 	// and back down (the terrain-following flight is never longer than that)
@@ -405,6 +412,19 @@ void CruiseFlightUpdate::fly()
 	if( m_state == FLIGHT_CLIMB_CRUISE && lineOfSight >= data->m_diveAngle )
 		m_state = FLIGHT_DIVE;
 
+	// Hypersonic @feature smooth dive (D-090): with DiveEaseTime the pitch-over starts before the point where the
+	// DiveAngle line through the impact point meets the flight path: by the lead-in of a turn at PitchRate (radius
+	// speed / PitchRate, tangent length radius * tan(DiveAngle / 2)) plus half the distance flown while the pitch rate
+	// builds up, so the path curves into the dive line and the drone dives along it at DiveAngle.
+	if( m_state == FLIGHT_CLIMB_CRUISE && data->m_diveEaseFrames > 0 && data->m_pitchRate > 0.0f
+		&& -dz > 0.0f && m_pitch < DIVE_LEAD_MAX_CLIMB )
+	{
+		Real tanDive = (Real)tan( data->m_diveAngle );
+		Real leadIn = speed / data->m_pitchRate * (Real)tan( data->m_diveAngle * 0.5f ) + speed * data->m_diveEaseFrames * 0.5f;
+		if( tanDive > 0.0f && horizontal <= -dz / tanDive + leadIn )
+			m_state = FLIGHT_DIVE;
+	}
+
 	Real wantedPitch;
 	Real pitchRate = data->m_pitchRate;
 	Real turnRate = data->m_turnRate;
@@ -436,7 +456,26 @@ void CruiseFlightUpdate::fly()
 			pitchRate *= PULL_UP_RATE_FACTOR;	// rising ground close ahead: pull up harder so it clears it
 	}
 
-	m_pitch += clampReal( wantedPitch - m_pitch, -pitchRate, pitchRate );
+	Real pitchStep = clampReal( wantedPitch - m_pitch, -pitchRate, pitchRate );
+
+	// Hypersonic @feature smooth dive (D-090): in the dive the pitch rate changes by at most PitchRate / DiveEaseTime
+	// per frame and slows down before the wanted pitch is reached (no sudden start or stop of the pitch-over). The
+	// tightened steering close to the impact point (above PitchRate) is not eased, so the dive still ends on it.
+	if( m_state == FLIGHT_DIVE && data->m_diveEaseFrames > 0 && pitchRate <= data->m_pitchRate )
+	{
+		Real accel = data->m_pitchRate / (Real)data->m_diveEaseFrames;
+		Real error = wantedPitch - m_pitch;
+		Real wanted = sqrtf( 2.0f * accel * (Real)fabs( error ) );
+		if( wanted > pitchRate )
+			wanted = pitchRate;
+		if( error < 0.0f )
+			wanted = -wanted;
+		pitchStep = m_pitchSpeed + clampReal( wanted - m_pitchSpeed, -accel, accel );
+		if( (Real)fabs( error ) < (Real)fabs( pitchStep ) && (Real)fabs( error ) <= accel )
+			pitchStep = error;	// arrived
+	}
+	m_pitchSpeed = pitchStep;
+	m_pitch += pitchStep;
 	if( horizontal > 1.0f )
 		m_yaw = normalizeAngle( m_yaw + clampReal( normalizeAngle( (Real)atan2( dy, dx ) - m_yaw ), -turnRate, turnRate ) );
 
@@ -530,13 +569,14 @@ void CruiseFlightUpdate::crc( Xfer *xfer )
 /** Xfer method
 	* Version Info:
 	* 1: Initial version
-	* 2: booster burn (D-044) */
+	* 2: booster burn (D-044)
+	* 3: Hypersonic @feature smooth dive (D-090): pitch speed */
 // ------------------------------------------------------------------------------------------------
 void CruiseFlightUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -554,6 +594,8 @@ void CruiseFlightUpdate::xfer( Xfer *xfer )
 	xfer->xferReal( &m_pitch );
 	if( version >= 2 )
 		xfer->xferUnsignedInt( &m_boostFramesLeft );
+	if( version >= 3 )
+		xfer->xferReal( &m_pitchSpeed );
 
 }
 

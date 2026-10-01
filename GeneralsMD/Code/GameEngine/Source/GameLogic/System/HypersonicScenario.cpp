@@ -39,6 +39,7 @@
 //             (or Duration) and writes result.txt; battle.csv gets a line every 60 game seconds
 //           LowDetail = Yes|No                 lowest client detail (Options "Low" and less); default Yes in an AI battle
 //           DrawEvery = <n>                    render only every n-th frame (client only; screenshot frames always)
+//         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
@@ -64,10 +65,12 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
+#include "Common/BuildAssistant.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/InGameUI.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/View.h"
@@ -78,6 +81,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/MunitionMagazineUpdate.h"
+#include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
@@ -724,8 +728,11 @@ Object *HypersonicScenario::placeObject( const AsciiString &tag, const AsciiStri
 //   Object <tag> <owner> <template> <x> <y> [angle]      Money <player> <amount>
 //   Science <player> <science>                          Upgrade <player|tag> <upgrade>
 //   Magazine <tag> <munition template> <count>           Kill <tag>
+//   Buy <tag> <unit template> <count>   (queue purchases at a factory like the player's button, D-080)
 //   Power <tag> <special power> [<x> <y> | @<target>]    Move <tag> <x> <y>
 //   Attack <tag> <target tag>                           AttackGround <tag> <x> <y>
+//   Enter <tag> <container tag>   (garrison / board like a player's right-click)
+//   Button <tag> <command button> <x> <y>   (a unit's button aimed at a position, like the player's click, D-092)
 //   Stop <tag>
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::runCommand( const Command &cmd )
@@ -814,7 +821,41 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		Int count = atoi( a[3].str() );
 		for( Int i = 0; i < count; ++i )
 			magazine->addMunition( munition );
-		event( "magazine %s + %d %s (stored %d)", a[1].str(), count, a[2].str(), magazine->getStoredCount( nullptr ) );
+		event( "magazine %s + %d %s (stored %d, units %d/%d)", a[1].str(), count, a[2].str(), magazine->getStoredCount( nullptr ),
+			magazine->getStoredSize(), magazine->getCapacity() );
+	}
+	else if( is( verb, "Buy" ) && n >= 4 )
+	{
+		// Hypersonic @feature (D-080) a purchase as the build button makes it: refused when canMakeUnit refuses
+		Object *obj = findTagged( a[1] );
+		const ThingTemplate *unit = TheThingFactory->findTemplate( a[2] );
+		ProductionUpdateInterface *pu = obj ? obj->getProductionUpdateInterface() : nullptr;
+		if( pu == nullptr || unit == nullptr )
+		{
+			event( "ERROR line %d: Buy %s %s: no such factory or template", cmd.m_line, a[1].str(), a[2].str() );
+			return;
+		}
+		Int count = atoi( a[3].str() );
+		for( Int i = 0; i < count; ++i )
+		{
+			CanMakeType why = TheBuildAssistant->canMakeUnit( obj, unit );
+			Bool queued = why == CANMAKE_OK && pu->queueCreateUnit( unit, pu->requestUniqueUnitID() );
+			event( "buy %s %s #%d: %s (canMake %d, queue %d)", a[1].str(), a[2].str(), i + 1,
+				queued ? "queued" : "REFUSED", (Int)why, pu->getProductionCount() );
+		}
+	}
+	// Hypersonic @feature upgrade badge (Generals Hypersonic D-099): select an object (client-side), so a
+	// HideUI = No scenario shows its command bar
+	else if( is( verb, "Select" ) && n >= 2 )
+	{
+		Object *obj = findTagged( a[1] );
+		Drawable *draw = obj ? obj->getDrawable() : nullptr;
+		if( draw && TheInGameUI )
+		{
+			TheInGameUI->deselectAllDrawables();
+			TheInGameUI->selectDrawable( draw );
+		}
+		event( "select %s: %s", a[1].str(), draw ? "done" : "no such object" );
 	}
 	else if( is( verb, "Kill" ) && n >= 2 )
 	{
@@ -851,7 +892,19 @@ void HypersonicScenario::runCommand( const Command &cmd )
 			event( "power %s %s", a[1].str(), a[2].str() );
 		}
 	}
-	else if( is( verb, "Move" ) || is( verb, "Attack" ) || is( verb, "AttackGround" ) || is( verb, "Stop" ) )
+	else if( is( verb, "Button" ) )
+	{
+		Object *obj = n >= 2 ? findTagged( a[1] ) : nullptr;
+		const CommandButton *button = n >= 3 ? TheControlBar->findCommandButton( a[2] ) : nullptr;
+		if( obj == nullptr || button == nullptr || !readPos( cmd, 3, &pos ) )
+		{
+			event( "ERROR line %d: Button: needs <tag> <command button> <x> <y>", cmd.m_line );
+			return;
+		}
+		obj->doCommandButtonAtPosition( button, &pos, CMD_FROM_PLAYER );
+		event( "button %s %s at %.0f %.0f", a[1].str(), a[2].str(), pos.x, pos.y );
+	}
+	else if( is( verb, "Move" ) || is( verb, "Attack" ) || is( verb, "AttackGround" ) || is( verb, "Stop" ) || is( verb, "Enter" ) )
 	{
 		Object *obj = n >= 2 ? findTagged( a[1] ) : nullptr;
 		AIUpdateInterface *ai = obj ? obj->getAI() : nullptr;
@@ -868,6 +921,8 @@ void HypersonicScenario::runCommand( const Command &cmd )
 			ai->aiAttackObject( findTagged( a[2] ), NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT );
 		else if( is( verb, "Stop" ) )
 			ai->aiIdle( CMD_FROM_SCRIPT );
+		else if( is( verb, "Enter" ) && n >= 3 && findTagged( a[2] ) )
+			ai->aiEnter( findTagged( a[2] ), CMD_FROM_SCRIPT );
 		else
 		{
 			event( "ERROR line %d: %s: bad arguments", cmd.m_line, verb.str() );

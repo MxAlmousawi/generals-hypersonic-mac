@@ -876,6 +876,22 @@ protected:
 	CBCommandStatus processCommandUI( GameWindow *control, GadgetGameMessage gadgetMessage );
 	CBCommandStatus processCommandTransitionUI( GameWindow *control, GadgetGameMessage gadgetMessage );
 
+	// Hypersonic @feature hold to repeat-buy (Generals Hypersonic D-096)
+	// Holding the left mouse button on a unit-build button buys repeatedly: the press buys one, as
+	// any click does (ControlBar.wnd buttons trigger ON_MOUSE_DOWN); still held over the button after
+	// REPEAT_BUILD_DELAY_MS it is pressed again, then every REPEAT_BUILD_INTERVAL_MS, until the button
+	// is released, the cursor leaves it, the button/factory/selection changes or a press is refused.
+	// Each repeat is a GWM_LEFT_DOWN on the button, the input a click delivers. Client-side UI only.
+	void noteRepeatBuildPress( GameWindow *control, const CommandButton *commandButton,
+														 const Object *factory, Bool accepted );	///< from processCommandUI (GUI_COMMAND_UNIT_BUILD)
+	void updateRepeatBuild();				///< from update(): sends the due repeat press
+	void stopRepeatBuild();
+	GameWindow *m_repeatBuildWindow;				///< the unit-build command window being held, or null
+	const CommandButton *m_repeatBuildButton;	///< the button it showed at the press
+	ObjectID m_repeatBuildFactory;					///< the factory selected at the press
+	UnsignedInt m_repeatBuildNextMs;				///< timeGetTime() when the next repeat press is due
+	Bool m_repeatBuildSending;							///< a repeat press is being delivered right now
+
 	// methods to help out with each context
 	void updateConstructionTextDisplay( Object *obj );
 	void updateOCLTimerTextDisplay( UnsignedInt totalSeconds, Real percent );

@@ -190,15 +190,22 @@ Int MunitionMagazineUpdate::getMunitionSize( const ThingTemplate *munition ) con
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Pad overflow (D-080): munitions waiting outside the magazine for their launcher count as
+// stored here (they wait like the stored ones), but take no storage units (getStoredSize).
 Int MunitionMagazineUpdate::getStoredCount( const ThingTemplate *munition ) const
 {
 	if( munition == nullptr )
-		return (Int)m_magazine.size();
+		return (Int)( m_magazine.size() + m_overflow.size() );
 
 	Int count = 0;
 	for( std::vector<const ThingTemplate*>::const_iterator it = m_magazine.begin(); it != m_magazine.end(); ++it )
 	{
 		if( munition->isEquivalentTo( *it ) )
+			++count;
+	}
+	for( std::vector<const ThingTemplate*>::const_iterator ov = m_overflow.begin(); ov != m_overflow.end(); ++ov )
+	{
+		if( munition->isEquivalentTo( *ov ) )
 			++count;
 	}
 	return count;
@@ -219,8 +226,43 @@ void MunitionMagazineUpdate::addMunition( const ThingTemplate *munition )
 	if( munition == nullptr )
 		return;
 
-	m_magazine.push_back( munition );
+	// Hypersonic @feature Pad overflow (D-080): one that does not fit the magazine waits for its launcher (the
+	// purchase was allowed because an empty launcher of its type was free for it)
+	if( getStoredSize() + getMunitionSize( munition ) <= getCapacity() )
+		m_magazine.push_back( munition );
+	else
+		m_overflow.push_back( munition );
 	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Pad overflow (D-080): the first empty launcher of this type, -1 when none.
+Int MunitionMagazineUpdate::findEmptyLauncher( const ThingTemplate *munition ) const
+{
+	for( Int i = 0; i < (Int)m_launchers.size(); ++i )
+	{
+		if( m_launchers[i].m_state == LAUNCHER_EMPTY && munition->isEquivalentTo( m_launchers[i].m_munition ) )
+			return i;
+	}
+	return -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Pad overflow (D-080): empty launchers of this type less the munitions of this type that
+// already wait for one (stored or overflow). Launchers being loaded are not empty. The purchase check
+// (ProductionUpdate::hasMagazineRoomFor) also subtracts the ones queued.
+Int MunitionMagazineUpdate::getUnclaimedLauncherCount( const ThingTemplate *munition ) const
+{
+	if( munition == nullptr )
+		return 0;
+	Int empty = 0;
+	for( std::vector<Launcher>::const_iterator it = m_launchers.begin(); it != m_launchers.end(); ++it )
+	{
+		if( it->m_state == LAUNCHER_EMPTY && munition->isEquivalentTo( it->m_munition ) )
+			++empty;
+	}
+	Int unclaimed = empty - getStoredCount( munition );
+	return unclaimed > 0 ? unclaimed : 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -585,34 +627,34 @@ UpdateSleepTime MunitionMagazineUpdate::update()
 			busy = TRUE;
 	}
 
-	// start new loads: the oldest purchase that has a free launcher of its type
-	for( size_t k = 0; k < m_magazine.size() && loading < data->m_simultaneousLoads; /* ++k */ )
+	// start new loads: the oldest purchase that has a free launcher of its type. Hypersonic @feature Pad overflow
+	// (D-080): the ones waiting outside the magazine go first (they have nowhere else to go), then the magazine.
+	for( Int pass = 0; pass < 2; ++pass )
 	{
-		Int free = -1;
-		for( Int i = 0; i < (Int)m_launchers.size() && free < 0; ++i )
+		std::vector<const ThingTemplate*> &queue = pass == 0 ? m_overflow : m_magazine;
+		for( size_t k = 0; k < queue.size() && loading < data->m_simultaneousLoads; /* ++k */ )
 		{
-			if( m_launchers[i].m_state == LAUNCHER_EMPTY && m_magazine[k]->isEquivalentTo( m_launchers[i].m_munition ) )
-				free = i;
+			Int free = findEmptyLauncher( queue[k] );
+			if( free < 0 )
+			{
+				++k;
+				continue;
+			}
+			Launcher &launcher = m_launchers[free];
+			launcher.m_state = LAUNCHER_LOADING;
+			launcher.m_framesLeft = launcher.m_loadFrames > 0 ? launcher.m_loadFrames : 1;
+			if( isHypersonicScenarioInstantLoad() )
+				launcher.m_framesLeft = 1;	// dev test harness (D-049)
+			queue.erase( queue.begin() + k );
+			++loading;
+			busy = TRUE;
 		}
-		if( free < 0 )
-		{
-			++k;
-			continue;
-		}
-		Launcher &launcher = m_launchers[free];
-		launcher.m_state = LAUNCHER_LOADING;
-		launcher.m_framesLeft = launcher.m_loadFrames > 0 ? launcher.m_loadFrames : 1;
-		if( isHypersonicScenarioInstantLoad() )
-			launcher.m_framesLeft = 1;	// dev test harness (D-049)
-		m_magazine.erase( m_magazine.begin() + k );
-		++loading;
-		busy = TRUE;
 	}
 
 	restockForComputer();
 
 	// launchers free up when a munition flies off or is destroyed, so keep watching while anything waits
-	if( busy || !m_magazine.empty() )
+	if( busy || !m_magazine.empty() || !m_overflow.empty() )
 		return UPDATE_SLEEP_NONE;
 
 	const Player *player = obj->getControllingPlayer();
@@ -648,6 +690,7 @@ void MunitionMagazineUpdate::removeOccupants( Bool kill )
 		it->m_framesLeft = 0;
 	}
 	m_magazine.clear();
+	m_overflow.clear();	// Hypersonic @feature (D-080) lost with the facility too (D-027)
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -697,20 +740,32 @@ static void xferTemplate( Xfer *xfer, const ThingTemplate **tmpl )
 // ------------------------------------------------------------------------------------------------
 /** Magazine, launchers and timers, shared by crc and xfer */
 // ------------------------------------------------------------------------------------------------
-void MunitionMagazineUpdate::xferState( Xfer *xfer )
+static void xferTemplateList( Xfer *xfer, std::vector<const ThingTemplate*> *list )
 {
-	// magazine, oldest first
-	UnsignedShort storedCount = (UnsignedShort)m_magazine.size();
+	UnsignedShort storedCount = (UnsignedShort)list->size();
 	xfer->xferUnsignedShort( &storedCount );
 	if( xfer->getXferMode() == XFER_LOAD )
-		m_magazine.clear();
+		list->clear();
 	for( UnsignedShort i = 0; i < storedCount; ++i )
 	{
-		const ThingTemplate *munition = xfer->getXferMode() == XFER_LOAD ? nullptr : m_magazine[i];
+		const ThingTemplate *munition = xfer->getXferMode() == XFER_LOAD ? nullptr : (*list)[i];
 		xferTemplate( xfer, &munition );
 		if( xfer->getXferMode() == XFER_LOAD && munition != nullptr )
-			m_magazine.push_back( munition );
+			list->push_back( munition );
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void MunitionMagazineUpdate::xferState( Xfer *xfer, Int version )
+{
+	// magazine, oldest first
+	xferTemplateList( xfer, &m_magazine );
+
+	// Hypersonic @feature Pad overflow (D-080): munitions waiting outside the magazine (none in older saves)
+	if( version >= 3 )
+		xferTemplateList( xfer, &m_overflow );
+	else if( xfer->getXferMode() == XFER_LOAD )
+		m_overflow.clear();
 
 	// launchers (types and count come from INI; a save with a different count keeps what fits)
 	UnsignedShort launcherCount = (UnsignedShort)m_launchers.size();
@@ -740,7 +795,7 @@ void MunitionMagazineUpdate::crc( Xfer *xfer )
 	UpdateModule::crc( xfer );
 
 	// magazine and launchers
-	xferState( xfer );
+	xferState( xfer, 3 );
 
 }
 
@@ -748,13 +803,14 @@ void MunitionMagazineUpdate::crc( Xfer *xfer )
 /** Xfer method
 	* Version Info:
 	* 1: Initial version (pads of a ParkingPlaceBehavior, D-039)
-	* 2: Typed launchers (D-042); version 1 saves cannot be loaded */
+	* 2: Typed launchers (D-042); version 1 saves cannot be loaded
+	* 3: Pad overflow (D-080): munitions waiting outside the magazine for their launcher */
 // ------------------------------------------------------------------------------------------------
 void MunitionMagazineUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 	if( version < 2 )
@@ -764,7 +820,7 @@ void MunitionMagazineUpdate::xfer( Xfer *xfer )
 	UpdateModule::xfer( xfer );
 
 	// magazine and launchers
-	xferState( xfer );
+	xferState( xfer, version );
 
 }
 

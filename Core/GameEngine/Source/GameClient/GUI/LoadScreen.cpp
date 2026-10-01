@@ -1294,10 +1294,21 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 			portrait = TheMappedImageCollection->findImageByName("SUFactionLogoLg_GLA");
 		else if (pt->getName() == "FactionChina")
 			portrait = TheMappedImageCollection->findImageByName("SNFactionLogoLg_China");
+		// Hypersonic @feature Iran faction UI (Generals Hypersonic D-095): the commander portrait
+		else if (pt->getName() == "FactionIran")
+			portrait = TheMappedImageCollection->findImageByName("IR_GeneralPortraitLg");
 		else
 			DEBUG_CRASH(("Unexpected player template"));
 
 		localName = pt->getDisplayName();
+	}
+	// Hypersonic @feature Iran faction UI (Generals Hypersonic D-095): Zero Hour ignores LoadScreenImage (only Generals
+	// used it); Iran shows its own background picture behind the load screen's panels. Stock factions are unchanged.
+	if (pt->getName() == "FactionIran")
+	{
+		const Image *loadScreenImage = TheMappedImageCollection->findImageByName(pt->getLoadScreen());
+		if (loadScreenImage)
+			m_loadScreen->winSetEnabledImage(0, loadScreenImage);
 	}
 	m_portraitLocalGeneral = TheWindowManager->winGetWindowFromId( m_loadScreen,TheNameKeyGenerator->nameToKey( "MultiplayerLoadScreen.wnd:LocalGeneralPortrait"));
 	m_portraitLocalGeneral->winSetEnabledImage( 0, portrait);
@@ -1559,6 +1570,9 @@ GameSlot *lSlot = game->getSlot(game->getLocalSlotNum());
 			portrait = TheMappedImageCollection->findImageByName("SUFactionLogo144_GLA");
 		else if (pt->getName() == "FactionChina")
 			portrait = TheMappedImageCollection->findImageByName("SNFactionLogo144_China");
+		// Hypersonic @feature Iran faction UI (Generals Hypersonic D-095): the commander portrait
+		else if (pt->getName() == "FactionIran")
+			portrait = TheMappedImageCollection->findImageByName("IR_GeneralPortrait144");
 		else
 			DEBUG_CRASH(("Unexpected player template"));
 

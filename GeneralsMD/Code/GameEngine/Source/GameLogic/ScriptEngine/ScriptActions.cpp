@@ -67,6 +67,7 @@
 #include "GameLogic/AISkirmishPlayer.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CaveContain.h"
 #include "GameLogic/Module/CommandButtonHuntUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -4225,6 +4226,72 @@ void ScriptActions::doNamedFireSpecialPowerAtWaypoint( const AsciiString& unit, 
 //-------------------------------------------------------------------------------------------------
 /** doNamedFireSpecialPowerAtArea */
 //-------------------------------------------------------------------------------------------------
+// A small munition should hit a unit it can destroy; a ballistic missile should remove a
+// valuable building. The stock area search is designed for large superweapons and can aim
+// a single-warhead strike between buildings. Check each launcher's range before choosing.
+static Object *findIranMunitionTarget( Player *enemy, SpecialPowerModuleInterface *module,
+	SpecialPowerType type )
+{
+	Object *best = nullptr;
+	Real bestScore = 0.0f;
+	for( Object *target = TheGameLogic->getFirstObject(); target; target = target->getNextObject() )
+	{
+		if( target->getControllingPlayer() != enemy || target->isEffectivelyDead()
+			|| target->isKindOf( KINDOF_PROJECTILE ) || target->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION )
+			|| ( target->isKindOf( KINDOF_AIRCRAFT ) && target->isSignificantlyAboveTerrain() )
+			|| !module->isValidTargetLocation( target->getPosition() ) )
+			continue;
+
+		BodyModuleInterface *body = target->getBodyModule();
+		if( body == nullptr || body->getHealth() <= 0.0f )
+			continue;
+		Real cost = (Real)target->getTemplate()->calcCostToBuild( enemy );
+		if( cost <= 0.0f )
+			continue;
+		Bool building = target->isKindOf( KINDOF_STRUCTURE );
+		Bool vehicle = target->isKindOf( KINDOF_VEHICLE );
+		if( !building && !vehicle )
+			continue;
+
+		Real damage = 500.0f;
+		Real role = 1.0f;
+		switch( type )
+		{
+			case SPECIAL_MUNITION_LAUNCH_1: // Shahed-136: vehicles and supply trucks
+			case SPECIAL_MUNITION_LAUNCH_2: // Shahed-238
+				role = building ? 0.55f : ( target->isKindOf( KINDOF_HARVESTER ) ? 2.0f : 1.5f );
+				break;
+			case SPECIAL_MUNITION_LAUNCH_3: // Arash: larger buildings
+				damage = 1500.0f;
+				role = building ? 2.0f : 0.35f;
+				break;
+			case SPECIAL_MUNITION_LAUNCH_4: // Fateh-110: defenses and production
+				damage = 2320.0f;
+				role = building ? ( target->isKindOf( KINDOF_FS_BASE_DEFENSE ) ? 2.0f : 1.5f ) : 0.25f;
+				break;
+			case SPECIAL_MUNITION_LAUNCH_5: // Kheibar Shekan: production and economy
+				damage = 2900.0f;
+				role = building ? ( target->isKindOf( KINDOF_FS_FACTORY ) || target->isKindOf( KINDOF_FS_SUPPLY_CENTER ) ? 2.0f : 1.5f ) : 0.25f;
+				break;
+			case SPECIAL_MUNITION_LAUNCH_6: // Fattah: enemy superweapons and tech
+				damage = 2320.0f;
+				role = building ? ( target->isKindOf( KINDOF_FS_SUPERWEAPON ) || target->isKindOf( KINDOF_FS_ADVANCED_TECH ) ? 3.0f : 1.5f ) : 0.25f;
+				break;
+			default:
+				break;
+		}
+		// Finishing a nearly dead target with an expensive strike wastes its payload.
+		Real useful = body->getHealth() < damage ? body->getHealth() / damage : 1.0f;
+		Real score = cost * role * ( 0.25f + 0.75f * useful );
+		if( score > bestScore )
+		{
+			bestScore = score;
+			best = target;
+		}
+	}
+	return best;
+}
+
 void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &player, const AsciiString& specialPower )
 {
 	Int enemyNdx;
@@ -4245,6 +4312,33 @@ void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &pla
 	Player *pPlayer = TheScriptEngine->getPlayerFromAsciiString(player);
 	if (pPlayer==nullptr)
 		return;
+
+	SpecialPowerType type = power->getSpecialPowerType();
+	if( type >= SPECIAL_MUNITION_LAUNCH_1 && type <= SPECIAL_MUNITION_LAUNCH_6 )
+	{
+		for( it = pPlayer->getPlayerTeams()->begin(); it != pPlayer->getPlayerTeams()->end(); ++it )
+		{
+			for( DLINK_ITERATOR<Team> teamIt = (*it)->iterate_TeamInstanceList(); !teamIt.done(); teamIt.advance() )
+			{
+				Team *team = teamIt.cur();
+				if( team == nullptr ) continue;
+				for( DLINK_ITERATOR<Object> objIt = team->iterate_TeamMemberList(); !objIt.done(); objIt.advance() )
+				{
+				Object *site = objIt.cur();
+					if( site == nullptr || site->isDisabled() || site->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) ) continue;
+					SpecialPowerModuleInterface *module = site->getSpecialPowerModule( power );
+					if( module == nullptr || !module->isReady() || !TheSpecialPowerStore->canUseSpecialPower( site, power ) ) continue;
+					Object *target = findIranMunitionTarget( enemyPlayer, module, type );
+					if( target != nullptr )
+					{
+					module->doSpecialPowerAtObject( target, COMMAND_FIRED_BY_SCRIPT );
+					return;
+					}
+				}
+			}
+		}
+		return;
+	}
 
 
 	for (it = pPlayer->getPlayerTeams()->begin(); it != pPlayer->getPlayerTeams()->end(); ++it)

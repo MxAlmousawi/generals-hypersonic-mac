@@ -22,8 +22,9 @@
 //         hidden inside the facility. Two kinds, both by INI numbers:
 //
 //         * TEL bays: a launch spawns the TEL (a unit) at its door bone, drives it to its pad bone (ExitTime),
-//           erects the missile (PrepareTime, the TEL's turret pitches up), ignites (LaunchTime), fires the TEL's
-//           PRIMARY weapon at the target and drives back in (ReturnTime), where the TEL is removed and reloads
+//           erects the missile (PrepareTime, the TEL's turret pitches up), holds a random LaunchHoldMin..Max
+//           (D-084), ignites (LaunchTime), fires the TEL's PRIMARY weapon at the target, stays on the pad for
+//           PostLaunchHold (D-084) and drives back in (ReturnTime), where the TEL is removed and reloads
 //           from the magazine (LoadTime). A TEL killed outside is lost with its missile; the bay gets a new TEL
 //           after RegenerateTime.
 //         * Silo gates (no PadBone): the gate object appears at the bone while the gate is open (ExitTime), the
@@ -68,6 +69,9 @@ public:
 	UnsignedInt									m_exitFrames;					///< door to pad / gate opening
 	UnsignedInt									m_prepareFrames;			///< erect + fuel/align
 	UnsignedInt									m_launchFrames;				///< ignition + launch; the missile fires at the end
+	UnsignedInt									m_launchHoldMinFrames;	///< Hypersonic @feature D-084: random hold on the pad before ignition, min
+	UnsignedInt									m_launchHoldMaxFrames;	///< Hypersonic @feature D-084: ... and max (0/0: no hold)
+	UnsignedInt									m_postLaunchFrames;		///< Hypersonic @feature D-084: hold on the pad after the missile fires
 	UnsignedInt									m_returnFrames;				///< pad to door / gate closing
 	UnsignedInt									m_loadFrames;					///< reload one site from the magazine
 	UnsignedInt									m_regenerateFrames;		///< a lost TEL / gate is replaced after this
@@ -128,7 +132,9 @@ private:
 		PHASE_EXIT = 0,			///< door to pad / gate opening
 		PHASE_PREPARE,			///< erect + fuel/align
 		PHASE_LAUNCH,				///< ignition; fires at the end
-		PHASE_RETURN				///< pad to door / gate closing
+		PHASE_RETURN,				///< pad to door / gate closing
+		PHASE_HOLD,					///< Hypersonic @feature D-084: erected, random wait before ignition (appended: saved values stay valid)
+		PHASE_POST_LAUNCH		///< Hypersonic @feature D-084: fired, still erected on the pad before the return
 	};
 
 	struct Site

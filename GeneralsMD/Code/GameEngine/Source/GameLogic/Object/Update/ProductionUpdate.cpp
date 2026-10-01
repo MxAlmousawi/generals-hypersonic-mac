@@ -283,6 +283,8 @@ CanMakeType ProductionUpdate::canQueueCreateUnit( const ThingTemplate *unitType 
 // Hypersonic @feature Launch facilities (D-039, D-042): room in the magazine for one more purchase of this
 // type, counting the purchases of its types already queued here, in storage units (a munition may take more
 // than one). Called from the client too: const.
+// Hypersonic @feature Pad overflow (D-080): or, when the magazine has no room, an empty launcher of this type that
+// no munition of this type already stored, waiting or queued here will take: the purchase then waits for it.
 Bool ProductionUpdate::hasMagazineRoomFor( const ThingTemplate *unitType ) const
 {
 	const MunitionMagazineInterface* magazine = findMunitionMagazine( getObject(), unitType );
@@ -290,12 +292,20 @@ Bool ProductionUpdate::hasMagazineRoomFor( const ThingTemplate *unitType ) const
 		return TRUE;
 
 	Int claimed = magazine->getStoredSize();
+	Int queuedOfType = 0;
 	for( const ProductionEntry *production = m_productionQueue; production; production = production->m_next )
 	{
 		if( production->m_type == PRODUCTION_UNIT && findMunitionMagazine( getObject(), production->m_objectToProduce ) == magazine )
+		{
 			claimed += production->getProductionQuantityRemaining() * magazine->getMunitionSize( production->m_objectToProduce );
+			if( unitType->isEquivalentTo( production->m_objectToProduce ) )
+				queuedOfType += production->getProductionQuantityRemaining();
+		}
 	}
-	return claimed + magazine->getMunitionSize( unitType ) <= magazine->getCapacity();
+	if( claimed + magazine->getMunitionSize( unitType ) <= magazine->getCapacity() )
+		return TRUE;
+
+	return queuedOfType < magazine->getUnclaimedLauncherCount( unitType );
 }
 
 //-------------------------------------------------------------------------------------------------

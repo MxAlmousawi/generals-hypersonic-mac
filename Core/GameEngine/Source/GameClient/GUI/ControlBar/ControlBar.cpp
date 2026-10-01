@@ -888,6 +888,12 @@ ControlBar::ControlBar()
 	m_observedPlayer = nullptr;
 	m_buildToolTipLayout = nullptr;
 	m_showBuildToolTipLayout = FALSE;
+	// Hypersonic @feature hold to repeat-buy (Generals Hypersonic D-096)
+	m_repeatBuildWindow = nullptr;
+	m_repeatBuildButton = nullptr;
+	m_repeatBuildFactory = INVALID_ID;
+	m_repeatBuildNextMs = 0;
+	m_repeatBuildSending = FALSE;
 
 	m_animateDownWin1Pos.x = m_animateDownWin1Pos.y = 0;
 	m_animateDownWin1Size.x = m_animateDownWin1Size.y = 0;
@@ -1323,6 +1329,7 @@ void ControlBar::reset()
 	m_isObserverCommandBar = FALSE; // reset us to use a normal command bar
 	m_observerLookAtPlayer = nullptr;
 	m_observedPlayer = nullptr;
+	stopRepeatBuild();	// Hypersonic @feature hold to repeat-buy (Generals Hypersonic D-096)
 
 	if(m_buildToolTipLayout)
 		m_buildToolTipLayout->hide(TRUE);
@@ -1454,6 +1461,9 @@ void ControlBar::update()
 	const CommandButton *armedCommand = TheInGameUI->getGUICommand();
 	if( isStickyLaunchCommand( armedCommand ) && countReadyLaunches( armedCommand ) <= 0 )
 		TheInGameUI->setGUICommand( nullptr );
+
+	// Hypersonic @feature hold to repeat-buy (Generals Hypersonic D-096)
+	updateRepeatBuild();
 
 	// if we're an observer, don't do the complete update
 	if( m_isObserverCommandBar)
@@ -2530,6 +2540,18 @@ void ControlBar::setControlCommand( GameWindow *button, const CommandButton *com
 	//button->winSetUserData( commandButton );
 
 	setCommandBarBorder(button, commandButton->getCommandButtonMappedBorderType());
+
+	// Hypersonic @feature upgrade badge (Generals Hypersonic D-099)
+	// Every upgrade command button (player or object upgrade, any faction; not science purchases,
+	// powers or cancel buttons) gets the IR_UpgradeBadge image over its top-right corner. Client-side
+	// only; without the image (no mod) nothing is drawn.
+	{
+		GUICommandType type = commandButton->getCommandType();
+		const Image *badge = nullptr;
+		if( ( type == GUI_COMMAND_PLAYER_UPGRADE || type == GUI_COMMAND_OBJECT_UPGRADE ) && TheMappedImageCollection )
+			badge = TheMappedImageCollection->findImageByName( "IR_UpgradeBadge" );
+		GadgetButtonDrawBadgeImage( button, badge );
+	}
 
 	if (TheHotKeyManager)
 	{

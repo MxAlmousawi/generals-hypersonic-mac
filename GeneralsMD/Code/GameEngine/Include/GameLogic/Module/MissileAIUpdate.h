@@ -87,6 +87,17 @@ public:
 	// dive (FREEFALL) to its detonation or removal, one per missile; while it is set the drawable's ambient sound (the
 	// flight loop) is switched off in the dive. Empty = none.
 	AudioEventRTS		m_ballisticDiveSound;
+	// Hypersonic @feature smooth dive (Generals Hypersonic D-090): within DistanceToTargetBeforeDiving the missile does
+	// not turn straight at the target; its preferred height sinks along a parabola, full height x u x (2 - u) with
+	// u = distance / the distance where the dive started (level there, the ground at the target), so the path curves
+	// down into the dive until DistanceToTargetForLock homes it in. A missile fired already closer than
+	// DistanceToTargetBeforeDiving starts the curve where it is fired. No = stock (straight at the target).
+	Bool						m_diveCurve;
+	// Hypersonic @feature climb over buildings (Generals Hypersonic D-092): > 0 = the clearance above a building roof.
+	// While its preferred height is held (cruise and the D-090 dive curve), the missile looks ahead along its line to
+	// the target and raises the preferred height so it passes this far above any structure in the way (not the one it is
+	// aimed at); past the building the normal height (or dive curve) takes over again. 0 = stock.
+	Real						m_climbOverStructures;
 	MissileAIUpdateModuleData();
 
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -180,6 +191,7 @@ private:
 	Bool									m_isJammed;								///< No target, just shooting at a scattered position
 	Bool									m_isLeadIntercept;				///< Hypersonic @feature SAM lead pursuit of m_victimID (D-038)
 	Bool									m_isBallistic;						///< Hypersonic @feature flying a ballistic arc (D-042)
+	Real									m_diveCurveStart;					///< Hypersonic @feature smooth dive (D-090): distance where the curve began (0 = not yet)
 	Coord3D								m_arcStart;								///< arc: launch point
 	Coord3D								m_arcEnd;									///< arc: aim point
 	Real									m_arcApexZ;								///< arc: apex height (world z)
@@ -209,6 +221,7 @@ private:
 	void getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const;
 	void updateBallisticDive();										///< Hypersonic @feature realistic flight (D-060)
 	void stopBallisticDiveSound();										///< Hypersonic @feature dive sound (D-063)
+	Real structureClimbHeight();								///< Hypersonic @feature climb over buildings (D-092)
 	Real nextBallisticSpeed(Real speed) const;
 	void getPitchOverPoint(Real dist, Coord3D *pos, Vector3 *tangent) const;
 	void getBallisticFlightPoint(const BallisticFlight &f, Coord3D *pos, Vector3 *tangent) const;

@@ -100,6 +100,8 @@ MissileAIUpdateModuleData::MissileAIUpdateModuleData()
 	m_ballisticDiveFX = nullptr;
 	m_ballisticDiveFXInterval = 0;
 	m_ballisticAirburstHeight = 0.0f;
+	m_diveCurve = FALSE;
+	m_climbOverStructures = 0.0f;
 }
 
 //-----------------------------------------------------------------------------
@@ -143,6 +145,10 @@ void MissileAIUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "BallisticAirburstHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticAirburstHeight ) },
 		// Hypersonic @feature dive sound (Generals Hypersonic D-063)
 		{ "BallisticDiveSound",				INI::parseAudioEventRTS,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveSound ) },
+		// Hypersonic @feature smooth dive (Generals Hypersonic D-090)
+		{ "DiveCurve",								INI::parseBool,						nullptr, offsetof( MissileAIUpdateModuleData, m_diveCurve ) },
+		// Hypersonic @feature climb over buildings (Generals Hypersonic D-092)
+		{ "ClimbOverStructures",			INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_climbOverStructures ) },
     { nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -179,6 +185,7 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_isJammed = FALSE;
 	m_isLeadIntercept = FALSE;
 	m_isBallistic = FALSE;
+	m_diveCurveStart = 0.0f;
 	m_arcStart.zero();
 	m_arcEnd.zero();
 	m_arcApexZ = 0.0f;
@@ -640,6 +647,12 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 		}
 	}
 
+	// Hypersonic @feature smooth dive (D-090): the parabola below is worked out from the locomotor's full preferred
+	// height each frame (a target that moves away out of the dive distance gets the full cruise height again); the same
+	// for a D-092 climb over a building once it is passed
+	if ((d->m_diveCurve || d->m_climbOverStructures > 0.0f) && curLoco && d->m_diveDistance > 0.0f)
+		curLoco->restorePreferredHeightFromTemplate();
+
 	if(curLoco && curLoco->getPreferredHeight() > 0)
 	{
 		// Am I close enough to the target to ignore my preferred height setting?
@@ -661,9 +674,32 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 		if (curLoco && curLoco->getPreferredHeight()) {
 				diveDistanceSquared *= diveDistanceSquared;
 			if( distanceToTargetSquared < diveDistanceSquared )
-				curLoco->setUsePreciseZPos( true );
+			{
+				// Hypersonic @feature smooth dive (D-090): the preferred height sinks along a parabola that is level where
+				// the dive starts (u = 1) and reaches the ground at the target (u = 0), so the missile curves down into
+				// its dive; DistanceToTargetForLock homes it in at the end
+				if( d->m_diveCurve )
+				{
+					Real dist = (Real)sqrtf( distanceToTargetSquared );
+					if( m_diveCurveStart <= 0.0f )
+						m_diveCurveStart = dist > 1.0f ? dist : 1.0f;
+					Real u = dist / m_diveCurveStart;
+					if( u > 1.0f )
+						u = 1.0f;
+					curLoco->setPreferredHeight( curLoco->getPreferredHeight() * u * (2.0f - u) );
+				}
+				else
+					curLoco->setUsePreciseZPos( true );
+			}
 		}
 
+		// Hypersonic @feature climb over buildings (D-092): never lower than needed to clear a building ahead
+		if( d->m_climbOverStructures > 0.0f )
+		{
+			Real climb = structureClimbHeight();
+			if( climb > curLoco->getPreferredHeight() )
+				curLoco->setPreferredHeight( climb );
+		}
 	}
 
 	if (m_noTurnDistLeft <= 0.0f)
@@ -675,6 +711,75 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 	// than cloverleaf around their last spot.
 	if( m_isTrackingTarget && (getGoalObject() == nullptr) )
 		airborneTargetGone();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature climb over buildings (D-092): the preferred height (above the terrain under the missile) that
+// takes it ClimbOverStructures above the roof of every structure near its line to the target, from just behind it to
+// ClimbLookAhead ahead (or to the target), except the object it is aimed at. 0 = nothing in the way.
+//-------------------------------------------------------------------------------------------------
+Real MissileAIUpdate::structureClimbHeight()
+{
+	static const Real ClimbLookAhead = 150.0f;	// 1.25 s at the FPV drone's 120: enough to climb a Command Center
+	static const Real ClimbLookBehind = 20.0f;	// keep the height until the tail is past the roof edge
+	static const Real ClimbSideMargin = 10.0f;	// the corridor's half width beyond the building's footprint
+
+	const MissileAIUpdateModuleData *d = getMissileAIUpdateModuleData();
+	const Object *me = getObject();
+	const Coord3D *pos = me->getPosition();
+	const Object *goalObj = getGoalObject();
+	const Coord3D *goal = goalObj ? goalObj->getPosition() : getGoalPosition();
+
+	Real dx = goal->x - pos->x;
+	Real dy = goal->y - pos->y;
+	Real dist = (Real)sqrtf( dx * dx + dy * dy );
+	if( dist < 1.0f )
+		return 0.0f;
+	dx /= dist;
+	dy /= dist;
+	Real ahead = dist < ClimbLookAhead ? dist : ClimbLookAhead;
+
+	// search a circle around the middle of the corridor
+	Coord3D mid;
+	mid.x = pos->x + dx * ( ahead - ClimbLookBehind ) * 0.5f;
+	mid.y = pos->y + dy * ( ahead - ClimbLookBehind ) * 0.5f;
+	mid.z = pos->z;
+	Real searchRadius = ( ahead + ClimbLookBehind ) * 0.5f + ClimbSideMargin;
+
+	PartitionFilterAcceptByKindOf filterStructures( MAKE_KINDOF_MASK( KINDOF_STRUCTURE ), KINDOFMASK_NONE );
+	PartitionFilter *filters[] = { &filterStructures, nullptr };
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( &mid, searchRadius, FROM_BOUNDINGSPHERE_2D, filters );
+	MemoryPoolObjectHolder hold( iter );
+
+	Real highestRoof = 0.0f;
+	Bool found = FALSE;
+	for( Object *other = iter->first(); other; other = iter->next() )
+	{
+		if( other == goalObj || other->getID() == m_victimID || other->isEffectivelyDead() )
+			continue;
+		const Coord3D *opos = other->getPosition();
+		// where the building's centre lies along the line (from just behind to the end of the look-ahead) and off it
+		Real ox = opos->x - pos->x;
+		Real oy = opos->y - pos->y;
+		Real along = ox * dx + oy * dy;
+		Real radius = other->getGeometryInfo().getBoundingCircleRadius();
+		if( along < -ClimbLookBehind - radius || along > ahead + radius )
+			continue;
+		Real side = (Real)fabs( ox * dy - oy * dx );
+		if( side > radius + ClimbSideMargin )
+			continue;
+		Real roof = opos->z + other->getGeometryInfo().getMaxHeightAbovePosition();
+		if( !found || roof > highestRoof )
+		{
+			highestRoof = roof;
+			found = TRUE;
+		}
+	}
+	if( !found )
+		return 0.0f;
+
+	Real climb = highestRoof + d->m_climbOverStructures - TheTerrainLogic->getGroundHeight( pos->x, pos->y );
+	return climb > 0.0f ? climb : 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1634,12 +1739,13 @@ void MissileAIUpdate::crc( Xfer *xfer )
 	* 1: Initial version
 	* 7: Hypersonic @feature m_isLeadIntercept (SAM lead pursuit, D-038)
 	* 8: Hypersonic @feature ballistic arc (D-042)
-	* 9: Hypersonic @feature vertical launch (D-051) */
+	* 9: Hypersonic @feature vertical launch (D-051)
+	* 10: Hypersonic @feature smooth dive (D-090) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 9;
+  const XferVersion currentVersion = 10;
   XferVersion version = currentVersion;
 	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
 	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
@@ -1739,6 +1845,9 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 		m_pitchRadius = 0.0f;
 		m_pitchLength = 0.0f;
 	}
+
+	if( version >= 10 )
+		xfer->xferReal( &m_diveCurveStart );
 
 }
 

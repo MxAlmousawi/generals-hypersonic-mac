@@ -34,6 +34,10 @@
 //                    CruiseClearance; it rises at once (the climb is limited by the pitch rate and angle) and sinks
 //                    at most at DescentAngle, so the flight stays smooth (no bobbing);
 //           dive     one steady dive once the impact point lies DiveAngle below the horizon.
+//                    Hypersonic @feature smooth dive (D-090): with DiveEaseTime the pitch-over starts early (the
+//                    lead-in of a turn at PitchRate plus the easing), so the path curves into the DiveAngle line
+//                    instead of bending sharply at it, and the pitch rate builds up and winds down over
+//                    DiveEaseTime (no sudden start or stop of the pitch-over).
 //
 //         EngineSound loops on the drone while it is in the air (client audio, restarted every second while it is
 //         not playing, e.g. culled by distance at launch).
@@ -77,6 +81,7 @@ public:
 	Real										m_diveAngle;				///< radians below the horizon where the dive starts
 	Real										m_pitchRate;				///< radians per frame (deg/sec in INI)
 	Real										m_turnRate;					///< radians per frame (deg/sec in INI)
+	UnsignedInt							m_diveEaseFrames;	///< Hypersonic @feature smooth dive (D-090): pitch rate ramp in the dive (0: off)
 	UnsignedInt							m_prepareFrames;		///< on the launcher before it leaves (booster ignition)
 	const WeaponTemplate*		m_warhead;					///< scatter rules at launch, detonation at the impact point
 	UnsignedInt							m_boostFrames;			///< booster burn after leaving the launcher (0: no booster)
@@ -144,5 +149,6 @@ private:
 	AudioEventRTS						m_engineLoop;			///< client audio only (not saved; restarted while flying)
 	Real										m_yaw;						///< heading
 	Real										m_pitch;					///< flight path angle, positive up
+	Real										m_pitchSpeed;			///< Hypersonic @feature smooth dive (D-090): pitch change of the last frame
 	const UpgradeTemplate*	m_speedUpgrade;		///< resolved m_speedUpgradeName
 };

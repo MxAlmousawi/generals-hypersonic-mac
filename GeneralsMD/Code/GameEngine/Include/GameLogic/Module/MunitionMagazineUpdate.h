@@ -28,6 +28,10 @@
 //         its launcher toward the target at LauncherTurnRate while the munition's CruiseFlightUpdate prepares; then
 //         the munition flies off and the launcher turns back to rest and reloads.
 //
+//         Pad overflow (D-080): a munition may also be bought when the magazine is full but an empty launcher of its
+//         type is not yet spoken for (by one stored, waiting or queued); if it does not fit the magazine when
+//         complete it waits outside it (overflow) for that launcher and loads first, with the normal load time.
+//
 //         Everything stored or on the launchers is lost with the facility (killed with it; removed silently when it
 //         is sold); a captured facility keeps them for the captor. ComputerRestockReserve lets a computer player
 //         buy munitions here to keep its launchers fed while it keeps that much money.
@@ -74,6 +78,11 @@ public:
 	/// Hypersonic @feature (D-042) the current turn of launcher 'index' away from its rest heading (the draw module
 	/// turns the launcher's bone by it); FALSE for launchers that do not turn.
 	virtual Bool getLauncherTurn( Int index, Real *angle ) const { return FALSE; }
+
+	/// Hypersonic @feature Pad overflow (D-080): empty launchers of this type that no munition already stored or
+	/// waiting here will take, so a purchase beyond the magazine's room can still go straight onto one; 0 for
+	/// launcher kinds without overflow (the Ballistic Missile Facility keeps its capacity rule).
+	virtual Int getUnclaimedLauncherCount( const ThingTemplate *munition ) const { return 0; }
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -143,6 +152,7 @@ public:
 	virtual Bool launchMunition( const ThingTemplate *munition, Object *target, const Coord3D *pos ) override;
 	virtual UnsignedInt getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const override { if( gapFrames ) *gapFrames = 0; return 0; }
 	virtual Bool getLauncherTurn( Int index, Real *angle ) const override;
+	virtual Int getUnclaimedLauncherCount( const ThingTemplate *munition ) const override;
 
 private:
 
@@ -173,6 +183,7 @@ private:
 	};
 
 	Int findMunitionIndex( const ThingTemplate *munition ) const;
+	Int findEmptyLauncher( const ThingTemplate *munition ) const;	///< -1: none
 	Object *getOccupant( const Launcher &launcher ) const;
 	Bool isReadyToLaunch( const Launcher &launcher ) const;	///< a munition waits on it, free to launch now
 	const LauncherGeometry &getGeometry( Int index ) const;
@@ -180,10 +191,11 @@ private:
 	void deliverToLauncher( Int index );
 	void restockForComputer();
 	void removeOccupants( Bool kill );
-	void xferState( Xfer *xfer );
+	void xferState( Xfer *xfer, Int version );
 
 	std::vector<const ThingTemplate*>	m_munitions;	///< resolved m_munitionNames
 	std::vector<const ThingTemplate*>	m_magazine;		///< stored munitions, oldest purchase first
+	std::vector<const ThingTemplate*>	m_overflow;		///< Hypersonic @feature (D-080) bought beyond the magazine's room, waiting for their launcher, oldest first
 	std::vector<Launcher>							m_launchers;
 	mutable std::vector<LauncherGeometry>	m_geometry;	///< bone positions, read on first use (not saved)
 	UnsignedInt												m_nextRestockFrame;	///< computer restock: next check
