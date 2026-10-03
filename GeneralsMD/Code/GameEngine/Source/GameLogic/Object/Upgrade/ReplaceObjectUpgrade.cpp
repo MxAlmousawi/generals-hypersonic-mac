@@ -38,6 +38,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/SidesList.h"
 #include "GameClient/InGameUI.h"
 
 // ------------------------------------------------------------------------------------------------
@@ -75,6 +76,8 @@ void ReplaceObjectUpgrade::upgradeImplementation()
 
 	Bool oldObjectSelected;
 	Int oldObjectSquadNumber;
+	ObjectID oldObjectID;	// Hypersonic @bugfix (D-100)
+	Player* oldOwner;
 	Matrix3D myMatrix;
 	Team* myTeam;
 
@@ -83,6 +86,8 @@ void ReplaceObjectUpgrade::upgradeImplementation()
 
 		myMatrix = *me->getTransformMatrix();
 		myTeam = me->getTeam();// Team implies player.  It is a subset.
+		oldObjectID = me->getID();
+		oldOwner = me->getControllingPlayer();
 
 		if (replacementTemplate == nullptr)
 		{
@@ -103,6 +108,18 @@ void ReplaceObjectUpgrade::upgradeImplementation()
 	Object *replacementObject = TheThingFactory->newObject(replacementTemplate, myTeam);
 	replacementObject->setTransformMatrix(&myMatrix);
 	TheAI->pathfinder()->addObjectToPathfindMap( replacementObject );
+
+	// Hypersonic @bugfix (Generals Hypersonic D-100) an AI build list entry that tracked the old object now tracks its
+	// replacement. Otherwise the AI sees the old object as destroyed and rebuilds it next to the replacement: every
+	// Export Contract on an AI Abadan Refinery added another refinery.
+	if( oldOwner )
+	{
+		for( BuildListInfo *info = oldOwner->getBuildList(); info; info = info->getNext() )
+		{
+			if( info->getObjectID() == oldObjectID )
+				info->setObjectID( replacementObject->getID() );
+		}
+	}
 
 	// Now onCreates were called at the constructor.  This magically created
 	// thing needs to be considered as Built for Game specific stuff.

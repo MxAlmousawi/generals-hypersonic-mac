@@ -932,7 +932,7 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 	disabled, the selected factory changes, or a press is refused (canMakeUnit() is asked first; a
 	refused press is still sent once so the player gets the stock feedback, then no more). */
 //-------------------------------------------------------------------------------------------------
-enum { REPEAT_BUILD_DELAY_MS = 600, REPEAT_BUILD_INTERVAL_MS = 300 };
+enum { REPEAT_BUILD_DELAY_MS = 300, REPEAT_BUILD_INTERVAL_MS = 100 };
 
 static Bool isLeftMouseHeldOver( GameWindow *win )
 {
@@ -1011,5 +1011,10 @@ void ControlBar::updateRepeatBuild()
 	if( refused )
 		stopRepeatBuild();
 	else
-		m_repeatBuildNextMs = now + REPEAT_BUILD_INTERVAL_MS;	// from now: a stalled frame never bursts
+	{
+		// on the schedule, so frame steps do not stretch 0.1 s; after a stall, from now (no burst)
+		m_repeatBuildNextMs += REPEAT_BUILD_INTERVAL_MS;
+		if( (Int)( m_repeatBuildNextMs - now ) <= 0 )
+			m_repeatBuildNextMs = now + REPEAT_BUILD_INTERVAL_MS;
+	}
 }
