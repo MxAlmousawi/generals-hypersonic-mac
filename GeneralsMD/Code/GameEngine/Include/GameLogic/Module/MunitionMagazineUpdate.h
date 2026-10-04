@@ -54,6 +54,9 @@ class Thing;
 class ThingTemplate;
 class WeaponTemplate;
 
+// Hypersonic @feature (D-122) AI-only purchase probe, using the same kill/value/route rules as launches.
+Bool iranComputerMunitionHasTarget( Object *facility, const ThingTemplate *munition, Int prospectiveCount );
+
 //-------------------------------------------------------------------------------------------------
 /** What production, the launch power and the UI ask of a launch facility magazine. */
 //-------------------------------------------------------------------------------------------------
@@ -89,7 +92,7 @@ public:
 	/// delivers (nullptr: unknown), and the launches ordered at a target object that have not fired yet (a TEL or
 	/// silo gate out on its sortie): fills up to 'max' target IDs and munition types, returns how many.
 	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const { return nullptr; }
-	virtual Int getPendingLaunches( ObjectID *targets, const ThingTemplate **munitions, Int max ) const { return 0; }
+	virtual Int getPendingLaunches( ObjectID *targets, Coord3D *positions, const ThingTemplate **munitions, Int max ) const { return 0; }
 };
 
 //-------------------------------------------------------------------------------------------------

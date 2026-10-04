@@ -269,14 +269,15 @@ const WeaponTemplate *MissileLaunchSiteUpdate::getMunitionWeapon( const ThingTem
 //-------------------------------------------------------------------------------------------------
 // Hypersonic @feature Iran AI strike targeting (D-110): sorties ordered at an object whose missile has not left.
 //-------------------------------------------------------------------------------------------------
-Int MissileLaunchSiteUpdate::getPendingLaunches( ObjectID *targets, const ThingTemplate **munitions, Int max ) const
+Int MissileLaunchSiteUpdate::getPendingLaunches( ObjectID *targets, Coord3D *positions, const ThingTemplate **munitions, Int max ) const
 {
 	Int count = 0;
 	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end() && count < max; ++it )
 	{
-		if( it->m_state != SITE_SORTIE || it->m_munition == nullptr || it->m_targetID == INVALID_ID )
+		if( it->m_state != SITE_SORTIE || it->m_munition == 0 )
 			continue;
 		targets[count] = it->m_targetID;
+		positions[count] = it->m_targetPos; // Hypersonic @feature (D-122) includes point-aimed cluster sorties
 		munitions[count] = it->m_munition;
 		++count;
 	}
@@ -600,13 +601,13 @@ void MissileLaunchSiteUpdate::restockForComputer()
 	Object *facility = getObject();
 	Player *player = facility->getControllingPlayer();
 	UnsignedInt now = TheGameLogic->getFrame();
-	if( data->m_computerRestockReserve < 0 || player == nullptr || player->getPlayerType() != PLAYER_COMPUTER
+	if( data->m_computerRestockReserve < 0 || player == 0 || player->getPlayerType() != PLAYER_COMPUTER
 		|| now < m_nextRestockFrame || m_munitions.empty() )
 		return;
 	m_nextRestockFrame = now + RESTOCK_CHECK_FRAMES;
 
 	ProductionUpdateInterface *pu = facility->getProductionUpdateInterface();
-	if( pu == nullptr || pu->getProductionCount() > 0 )
+	if( pu == 0 || pu->getProductionCount() > 0 )
 		return;
 
 	// sites without a missile: empty, being repaired, or out on a sortie (back empty once it has fired)
@@ -619,18 +620,62 @@ void MissileLaunchSiteUpdate::restockForComputer()
 	if( (Int)m_magazine.size() >= needed )	// nothing is queued here (checked above)
 		return;
 
-	Int count = (Int)m_munitions.size();
-	for( Int k = 0; k < count; ++k )
+	// Hypersonic @feature (D-122) captured facilities on other factions retain their old restock.
+	if( player->getSide() != "Iran" )
 	{
-		Int index = (m_restockIndex + k) % count;
-		const ThingTemplate *munition = m_munitions[index];
-		if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
-			continue;
-		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) )
+		Int count = (Int)m_munitions.size();
+		for( Int k = 0; k < count; ++k )
 		{
-			m_restockIndex = (index + 1) % count;
-			return;
+			Int index = (m_restockIndex + k) % count;
+			const ThingTemplate *munition = m_munitions[index];
+			if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
+				continue;
+			if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) )
+			{
+				m_restockIndex = (index + 1) % count;
+				return;
+			}
 		}
+		return;
+	}
+
+	// Hypersonic @feature (D-122) three Kheibars per Fateh opportunity, never fall back to a cheap
+	// missile just because army-reserved money cannot afford Kheibar. One rare Fattah at most.
+	const ThingTemplate *kheibar = TheThingFactory->findTemplate( "IranMissileKheibarShekan" );
+	const ThingTemplate *fateh = TheThingFactory->findTemplate( "IranMissileFateh110" );
+	const ThingTemplate *fattah = TheThingFactory->findTemplate( "IranMissileFattah" );
+	const Bool tel = findMunitionIndex( kheibar ) >= 0;
+	const ThingTemplate *buy = tel ? kheibar : fattah;
+	Int ownedFateh = getStoredCount( fateh );
+	for( std::vector<Site>::const_iterator cheapStock = m_sites.begin(); cheapStock != m_sites.end(); ++cheapStock )
+		if( fateh != 0 && cheapStock->m_munition != 0 && fateh->isEquivalentTo( cheapStock->m_munition ) ) ++ownedFateh;
+	if( tel && m_restockIndex == 3 && fateh != 0 && ownedFateh == 0
+		&& iranComputerMunitionHasTarget( facility, fateh, 1 ) )
+		buy = fateh;
+	if( buy == 0 || findMunitionIndex( buy ) < 0 )
+		return;
+	// Loading and not-yet-fired sorties are paid stock too. Do not refill the second Fattah silo.
+	Int owned = getStoredCount( buy );
+	for( std::vector<Site>::const_iterator stock = m_sites.begin(); stock != m_sites.end(); ++stock )
+		if( stock->m_munition != 0 && buy->isEquivalentTo( stock->m_munition ) ) ++owned;
+	if( !tel && owned >= 1 )
+		return;
+	Int prospective = tel ? 4 : 1;
+	if( tel )
+	{
+		for( std::vector<Site>::const_iterator other = m_sites.begin(); other != m_sites.end(); ++other )
+			if( other->m_munition != 0 && !buy->isEquivalentTo( other->m_munition ) ) --prospective;
+		for( std::vector<const ThingTemplate*>::const_iterator stored = m_magazine.begin(); stored != m_magazine.end(); ++stored )
+			if( !buy->isEquivalentTo( *stored ) ) --prospective;
+	}
+	if( prospective < 1 || !iranComputerMunitionHasTarget( facility, buy, prospective ) )
+		return; // no worthwhile lethal salvo even with the bays stocked: keep army money
+	if( (Int)player->getMoney()->countMoney() < buy->calcCostToBuild( player ) + data->m_computerRestockReserve + ( tel ? 0 : 2000 ) )
+		return;
+	if( pu->queueCreateUnit( buy, pu->requestUniqueUnitID() ) )
+	{
+		m_restockIndex = (m_restockIndex + 1) % 4;
+		if( !tel ) m_nextRestockFrame = now + LOGICFRAMES_PER_SECOND * 180;
 	}
 }
 

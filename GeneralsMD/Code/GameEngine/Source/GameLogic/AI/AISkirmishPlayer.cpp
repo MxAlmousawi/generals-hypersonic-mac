@@ -43,6 +43,8 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/AISkirmishPlayer.h"
+#include "GameLogic/HypersonicScenario.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
@@ -478,6 +480,13 @@ Int AISkirmishPlayer::getMyEnemyPlayerIndex() {
 */
 void AISkirmishPlayer::acquireEnemy()
 {
+	// Hypersonic @feature (D-126, D-128) Iran AIs: the closest enemy, shared by the team (stock AIs unchanged)
+	if( isIranTeamTargeting() )
+	{
+		acquireIranEnemy();
+		return;
+	}
+
 	Player *bestEnemy = nullptr;
 	Real bestDistanceSqr = HUGE_DIST*HUGE_DIST;
 
@@ -545,8 +554,165 @@ void AISkirmishPlayer::acquireEnemy()
 /**
 	Get the AI's enemy.  Recalc if it has been a while (20 seconds.)
 */
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-126, D-128) Iran AI team targeting (owner: mass into one overwhelming push, keep pushing until
+// the enemy is destroyed, then the next). Only players whose side is Iran; stock AIs keep the stock choice.
+// The team leader (the lowest-index Iran skirmish AI with objects among the mutual allies) picks; the other Iran AIs of
+// the team take its enemy. D-128 (owner: "it shouldn't target the weakest, it should target the closest"): the enemy
+// whose base (its first Command Center in the object list, else the centre of its structures) is closest to the
+// leader's base; ties: the lower player index. The current enemy is kept until it is eliminated (no objects left), then
+// the next closest. Re-evaluated every 5 s (getAiEnemy). Synced logic: object list and player order only.
+//-------------------------------------------------------------------------------------------------
+static Int s_iranEnemyDelegation = 0;	///< recursion guard: a leader asked for its enemy decides itself
+
+static Bool isIranSkirmishAI( Player *player )
+{
+	return player != nullptr && player->isSkirmishAIPlayer() && player->getSide() == "Iran";
+}
+
+Bool AISkirmishPlayer::isIranTeamTargeting() const
+{
+	return m_player != nullptr && m_player->getSide() == "Iran"
+		&& !( TheHypersonicScenario != nullptr && TheHypersonicScenario->isLegacyIranTeamTarget() );
+}
+
+Player *AISkirmishPlayer::getIranTeamLeader()
+{
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		Player *p = ThePlayerList->getNthPlayer( i );
+		if( p == m_player )
+			return m_player;
+		if( !isIranSkirmishAI( p ) || p->getDefaultTeam() == nullptr || m_player->getDefaultTeam() == nullptr
+			|| !p->hasAnyObjects() )
+			continue;
+		if( m_player->getRelationship( p->getDefaultTeam() ) == ALLIES && p->getRelationship( m_player->getDefaultTeam() ) == ALLIES )
+			return p;
+	}
+	return m_player;
+}
+
+void AISkirmishPlayer::acquireIranEnemy()
+{
+	Int count = ThePlayerList->getPlayerCount();
+	if( count > MAX_PLAYER_COUNT )
+		count = MAX_PLAYER_COUNT;
+	Bool hostile[MAX_PLAYER_COUNT];
+	Bool hasCenter[MAX_PLAYER_COUNT];
+	Coord2D basePos[MAX_PLAYER_COUNT];
+	Int i;
+	for( i = 0; i < count; ++i )
+	{
+		Player *p = ThePlayerList->getNthPlayer( i );
+		hostile[i] = p != nullptr && p != m_player && p->getDefaultTeam() != nullptr
+			&& m_player->getRelationship( p->getDefaultTeam() ) == ENEMIES && p->hasAnyObjects();
+		hasCenter[i] = false;
+		basePos[i].x = basePos[i].y = 0.0f;
+	}
+	// each enemy's base: its first Command Center in the object list
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( !obj->isKindOf( KINDOF_COMMANDCENTER ) || obj->isEffectivelyDead() )
+			continue;
+		Player *owner = obj->getControllingPlayer();
+		if( owner == nullptr )
+			continue;
+		const Int index = owner->getPlayerIndex();
+		if( index < 0 || index >= count || !hostile[index] || hasCenter[index] || ThePlayerList->getNthPlayer( index ) != owner )
+			continue;
+		hasCenter[index] = true;
+		basePos[index].x = obj->getPosition()->x;
+		basePos[index].y = obj->getPosition()->y;
+	}
+	// our base: the leader's base centre
+	Coord2D home;
+	home.x = m_baseCenter.x;
+	home.y = m_baseCenter.y;
+	if( !m_baseCenterSet )
+	{
+		Region2D bounds;
+		getPlayerStructureBounds( &bounds, m_player->getPlayerIndex(), true );
+		home.x = bounds.lo.x + bounds.width()/2;
+		home.y = bounds.lo.y + bounds.height()/2;
+	}
+	Real dist[MAX_PLAYER_COUNT];
+	Int best = -1;
+	for( i = 0; i < count; ++i )
+	{
+		dist[i] = 0.0f;
+		if( !hostile[i] )
+			continue;
+		if( !hasCenter[i] )
+		{
+			// no Command Center: the centre of its structures (stock acquireEnemy's base position)
+			Region2D bounds;
+			getPlayerStructureBounds( &bounds, i, true );
+			basePos[i].x = bounds.lo.x + bounds.width()/2;
+			basePos[i].y = bounds.lo.y + bounds.height()/2;
+		}
+		const Real dx = basePos[i].x - home.x;
+		const Real dy = basePos[i].y - home.y;
+		dist[i] = dx*dx + dy*dy;	// squared: compared only
+		if( best < 0 || dist[i] < dist[best] )	// ties: the lower index
+			best = i;
+	}
+	if( best < 0 )
+		return;	// no enemy left: keep what we have
+	const char *reason = m_currentEnemy == nullptr ? "first, closest" : "closest";
+	const Int current = m_currentEnemy != nullptr ? m_currentEnemy->getPlayerIndex() : -1;
+	if( current >= 0 && current < count && ThePlayerList->getNthPlayer( current ) == m_currentEnemy )
+	{
+		if( hostile[current] )
+			return;	// keep the current enemy until it is eliminated
+		reason = "eliminated; next closest";
+	}
+	Player *choice = ThePlayerList->getNthPlayer( best );
+	if( choice == m_currentEnemy )
+		return;
+	m_currentEnemy = choice;
+	if( TheHypersonicScenario != nullptr )
+	{
+		char list[512];
+		list[0] = 0;
+		for( i = 0; i < count; ++i )
+		{
+			if( !hostile[i] )
+				continue;
+			char one[64];
+			snprintf( one, sizeof( one ), " %s=%.0f%s", TheHypersonicScenario->sideLabel( ThePlayerList->getNthPlayer( i ) ),
+				(Real)sqrt( dist[i] ), hasCenter[i] ? "" : "(no CC)" );
+			strlcat( list, one, sizeof( list ) );
+		}
+		TheHypersonicScenario->noteAI( "AI TARGET %s -> %s (%s; leader) distance:%s", TheHypersonicScenario->sideLabel( m_player ),
+			TheHypersonicScenario->sideLabel( m_currentEnemy ), reason, list );
+	}
+}
+
 Player *AISkirmishPlayer::getAiEnemy()
 {
+	// Hypersonic @feature (D-126) an Iran AI that is not its team's leader takes the leader's enemy
+	if( isIranTeamTargeting() && s_iranEnemyDelegation == 0 )
+	{
+		Player *leader = getIranTeamLeader();
+		if( leader != m_player )
+		{
+			++s_iranEnemyDelegation;
+			Player *shared = leader->getCurrentEnemy();
+			--s_iranEnemyDelegation;
+			if( shared != nullptr && shared != m_player && shared->getDefaultTeam() != nullptr
+				&& m_player->getRelationship( shared->getDefaultTeam() ) == ENEMIES && shared->hasAnyObjects() )
+			{
+				if( shared != m_currentEnemy )
+				{
+					m_currentEnemy = shared;
+					if( TheHypersonicScenario != nullptr )
+						TheHypersonicScenario->noteAI( "AI TARGET %s -> %s (leader %s's enemy)", TheHypersonicScenario->sideLabel( m_player ),
+							TheHypersonicScenario->sideLabel( m_currentEnemy ), TheHypersonicScenario->sideLabel( leader ) );
+				}
+				return m_currentEnemy;
+			}
+		}
+	}
 	if (TheGameLogic->getFrame()>=m_frameToCheckEnemy) {
 		m_frameToCheckEnemy = TheGameLogic->getFrame() + 5*LOGICFRAMES_PER_SECOND;
 		acquireEnemy();

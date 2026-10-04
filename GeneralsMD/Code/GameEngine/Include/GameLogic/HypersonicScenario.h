@@ -26,6 +26,8 @@
 //         Hypersonic @feature (D-071 AI battle harness) AIBattle = <Iran difficulty> <Enemy difficulty>: instead, Iran and
 //         the enemy are both skirmish AI players with their normal start and scripts on a stock map, the local player
 //         only observes, the victory check runs, and the game quits when one side is defeated (result.txt, battle.csv).
+//         Hypersonic @feature (AI team battle) Player = <PlayerTemplate> <team> [difficulty] [start] lines (with AIBattle):
+//         up to 7 AI players (the local observer keeps slot 0), allied by team; the game quits when one team is left.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
@@ -61,6 +63,12 @@ public:
 	// STRIKE_OUTCOME_SECONDS (events.txt). MunitionPicker = Legacy runs the D-078 target choice for comparison.
 	Bool isLegacyMunitionPicker() const { return m_legacyMunitionPicker; }
 	void noteMunitionLaunch( const char *power, const Object *target );
+
+	// Hypersonic @feature (D-126) IranTeamTarget = Legacy: the Iran AIs choose their enemy and approach path the stock way
+	// (comparison runs). noteAI writes an AI line to events.txt; sideLabel names a player as the battle files do.
+	Bool isLegacyIranTeamTarget() const { return m_legacyIranTeamTarget; }
+	void noteAI( const char *format, ... );
+	const char *sideLabel( const Player *player ) const;
 
 private:
 
@@ -119,10 +127,26 @@ private:
 		Int m_units;
 		Int m_buildings;
 	};
-	void countObjects( BattleStats *iran, BattleStats *enemy ) const;
+	void countObjects( std::vector<BattleStats> &stats ) const;	///< one per side (m_sides)
+	Int sideOf( const Player *player ) const;					///< index in m_sides, -1: none
 	void writeBattleLine();
 	void writeResult( const char *winner );
 	void applyLowDetail();
+
+	// Hypersonic @feature (AI team battle) Player = <PlayerTemplate> <team> [difficulty] [start]
+	struct BattlePlayer
+	{
+		AsciiString	m_faction;
+		Int					m_team;							///< 1-based as in the file
+		Int					m_slotState;
+		Int					m_start;						///< 0-based start position, -1: random
+		Player*			m_player;
+		Int					m_eliminatedFrame;	///< -1: still in the game
+		Int					m_eliminationOrder;	///< 1: first out
+	};
+	Bool isTeamBattle() const { return !m_teamPlayers.empty(); }
+	void updateTeamBattle( Int frame );
+	void writeTeamResult( const char *winner );
 
 	// Hypersonic @feature (D-110) strike log
 	struct StrikeRecord
@@ -157,15 +181,21 @@ private:
 	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
 	FILE*												m_battle;						///< battle.csv
 	Bool												m_legacyMunitionPicker;	///< Hypersonic @feature (D-110) MunitionPicker = Legacy
+	Bool												m_legacyIranTeamTarget;	///< Hypersonic @feature (D-126) IranTeamTarget = Legacy
 	std::vector<StrikeRecord>		m_strikes;					///< Hypersonic @feature (D-110)
 	UnsignedInt									m_battleStartMs;		///< timeGetTime() at the first logic frame (real time of the game)
 	// Hypersonic @feature (D-112) production log
 	FILE*												m_production;				///< production.csv
 	std::map<ObjectID, Bool>		m_seenObjects;			///< objects already counted in m_built
-	std::map<AsciiString, Int>	m_built[2];					///< objects per template that appeared for Iran / the enemy
-	std::map<AsciiString, Bool>	m_upgradesDone[2];	///< player upgrades already reported
-	std::map<AsciiString, Int>	m_busySamples[2];		///< per production template: samples with a non-empty queue
-	std::map<AsciiString, Int>	m_allSamples[2];		///< per production template: samples (one per building per second)
+	std::vector< std::map<AsciiString, Int> >		m_built;					///< per side: objects per template that appeared
+	std::vector< std::map<AsciiString, Bool> >	m_upgradesDone;	///< per side: player upgrades already reported
+	std::vector< std::map<AsciiString, Int> >		m_busySamples;		///< per side, per production template: samples with a non-empty queue
+	std::vector< std::map<AsciiString, Int> >		m_allSamples;		///< per side, per production template: samples (one per building per second)
+	// Hypersonic @feature (AI team battle) the sides the battle files report: Iran, Enemy (1v1) or each Player line
+	std::vector<Player*>				m_sides;
+	std::vector<AsciiString>		m_sideNames;				///< "iran", "enemy" / "p1".."p7"
+	std::vector<BattlePlayer>		m_teamPlayers;			///< Player lines (empty: the 1v1 battle)
+	Int													m_eliminations;			///< team battle: players out so far
 
 	std::vector<Command>				m_commands;			///< in file order; timed ones run when their frame comes
 	std::vector<CameraKey>			m_cameraKeys;		///< sorted by frame

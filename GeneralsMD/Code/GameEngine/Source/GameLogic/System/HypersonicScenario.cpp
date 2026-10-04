@@ -39,9 +39,15 @@
 //             (or Duration) and writes result.txt; battle.csv gets a line every 60 game seconds
 //           LowDetail = Yes|No                 lowest client detail (Options "Low" and less); default Yes in an AI battle
 //           DrawEvery = <n>                    render only every n-th frame (client only; screenshot frames always)
+//         Hypersonic @feature (D-126): IranTeamTarget = Legacy   the Iran AIs pick their enemy and approach path the stock
+//           way (comparison runs); otherwise events.txt gets AI TARGET (enemy changes) and AI PATH (push path) lines
 //         Hypersonic @feature (D-110): MunitionPicker = Legacy   the Iran AI aims its launches the D-078 way (comparison
 //           runs); every AI launch at an object is logged in events.txt with the object's fate (STRIKE lines)
 //         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
+//         Hypersonic @feature (AI team battle): Player = <PlayerTemplate> <team> [Easy|Medium|Hard] [start]   with AIBattle:
+//           instead of Iran vs Enemy, up to 7 AI players (slots 1-7, the observer keeps slot 0), allied by team number
+//           (1-4), start 1-based (default random); the game quits when one team is left. battle.csv, production.csv
+//           and result.txt get one column/row per player (p1..p7 in file order), events.txt an ELIMINATED line each.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
@@ -192,8 +198,10 @@ HypersonicScenario::HypersonicScenario() :
 	m_drawEvery( 1 ),
 	m_battle( nullptr ),
 	m_legacyMunitionPicker( FALSE ),
+	m_legacyIranTeamTarget( FALSE ),
 	m_battleStartMs( 0 ),
 	m_production( nullptr ),
+	m_eliminations( 0 ),
 	m_iran( nullptr ),
 	m_enemy( nullptr ),
 	m_started( FALSE ),
@@ -223,6 +231,30 @@ HypersonicScenario::~HypersonicScenario()
 		fclose( m_battle );
 	if( m_production )
 		fclose( m_production );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-126) AI decisions (enemy choice, push path) for events.txt
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::noteAI( const char *format, ... )
+{
+	if( m_events == nullptr || m_finished )
+		return;
+	char buffer[1024];
+	va_list args;
+	va_start( args, format );
+	vsnprintf( buffer, sizeof( buffer ), format, args );
+	va_end( args );
+	buffer[sizeof( buffer ) - 1] = 0;
+	event( "%s", buffer );
+}
+
+const char *HypersonicScenario::sideLabel( const Player *player ) const
+{
+	const Int side = sideOf( player );
+	if( side >= 0 && side < (Int)m_sideNames.size() )
+		return m_sideNames[side].str();
+	return "?";
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -315,10 +347,30 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		m_iranSlotState = aiSlotState( tokens[1] );
 		m_enemySlotState = aiSlotState( tokens[2] );
 	}
+	// Hypersonic @feature (AI team battle) Player = <PlayerTemplate> <team> [difficulty] [start]
+	else if( is( key, "Player" ) && count > 2 )
+	{
+		BattlePlayer bp;
+		bp.m_faction = tokens[1];
+		bp.m_team = atoi( tokens[2].str() );
+		bp.m_slotState = count > 3 ? aiSlotState( tokens[3] ) : SLOT_BRUTAL_AI;
+		bp.m_start = count > 4 ? atoi( tokens[4].str() ) - 1 : -1;
+		bp.m_player = nullptr;
+		bp.m_eliminatedFrame = -1;
+		bp.m_eliminationOrder = 0;
+		if( bp.m_team < 1 || bp.m_team > 4 )
+			event( "ERROR line %d: Player team must be 1-4", line );
+		else if( m_teamPlayers.size() >= MAX_SLOTS - 1 )
+			event( "ERROR line %d: at most %d Player lines (slot 0 is the observer)", line, MAX_SLOTS - 1 );
+		else
+			m_teamPlayers.push_back( bp );
+	}
 	else if( is( key, "LowDetail" ) && count > 1 )
 		m_lowDetail = isYes( tokens[1] ) ? 1 : 0;
 	else if( is( key, "MunitionPicker" ) && count > 1 )	// Hypersonic @feature (D-110)
 		m_legacyMunitionPicker = is( tokens[1], "Legacy" );
+	else if( is( key, "IranTeamTarget" ) && count > 1 )	// Hypersonic @feature (D-126)
+		m_legacyIranTeamTarget = is( tokens[1], "Legacy" );
 	else if( is( key, "DrawEvery" ) && count > 1 )
 	{
 		m_drawEvery = atoi( tokens[1].str() );
@@ -471,6 +523,30 @@ void HypersonicScenario::startGame()
 		observer.setTeamNumber( -1 );
 		TheSkirmishGameInfo->setSlot( 0, observer );
 
+		if( isTeamBattle() )
+		{
+			// Hypersonic @feature (AI team battle) slots 1..n: the Player lines, allied by team (GameSlot team 0-3)
+			for( size_t i = 0; i < m_teamPlayers.size(); ++i )
+			{
+				const BattlePlayer &bp = m_teamPlayers[i];
+				const Int tmpl = ThePlayerTemplateStore->getTemplateNumByName( bp.m_faction );
+				if( tmpl < 0 )
+				{
+					event( "ERROR unknown PlayerTemplate %s (Player line %d)", bp.m_faction.str(), (Int)i + 1 );
+					TheGameEngine->setQuitting( TRUE );
+					return;
+				}
+				GameSlot ai;
+				ai.setState( (SlotState)bp.m_slotState );
+				ai.setColor( (Int)i );
+				ai.setPlayerTemplate( tmpl );
+				ai.setStartPos( bp.m_start );
+				ai.setTeamNumber( bp.m_team - 1 );
+				TheSkirmishGameInfo->setSlot( (Int)i + 1, ai );
+			}
+		}
+		else
+		{
 		GameSlot iranAI;
 		iranAI.setState( (SlotState)m_iranSlotState );
 		iranAI.setColor( 0 );
@@ -486,6 +562,7 @@ void HypersonicScenario::startGame()
 		enemyAI.setStartPos( 1 );
 		enemyAI.setTeamNumber( -1 );
 		TheSkirmishGameInfo->setSlot( 2, enemyAI );
+		}
 
 		if( m_lowDetail != 0 )
 			applyLowDetail();
@@ -541,7 +618,14 @@ void HypersonicScenario::startGame()
 	msg->appendIntegerArgument( DIFFICULTY_NORMAL );
 	msg->appendIntegerArgument( 0 );
 	msg->appendIntegerArgument( LOGICFRAMES_PER_SECOND );
-	if( m_aiBattle )
+	if( m_aiBattle && isTeamBattle() )
+	{
+		event( "starting AI team battle on %s: %d AI players, %d frames", m_mapName.str(), (Int)m_teamPlayers.size(), m_durationFrames );
+		for( size_t i = 0; i < m_teamPlayers.size(); ++i )
+			event( "  p%d %s %s team %d start %d", (Int)i + 1, m_teamPlayers[i].m_faction.str(), aiSlotName( m_teamPlayers[i].m_slotState ),
+				m_teamPlayers[i].m_team, m_teamPlayers[i].m_start + 1 );
+	}
+	else if( m_aiBattle )
 		event( "starting AI battle on %s: Iran AI (%s) vs %s AI (%s), %d frames", m_mapName.str(), aiSlotName( m_iranSlotState ),
 			m_enemyFaction.str(), aiSlotName( m_enemySlotState ), m_durationFrames );
 	else
@@ -594,10 +678,59 @@ void HypersonicScenario::onGameStarted()
 	if( m_aiBattle )
 	{
 		// Hypersonic @feature (D-071 AI battle harness) keep the AIs, their scripts, start buildings and the shroud
+		const Player *local = ThePlayerList->getLocalPlayer();
+		if( isTeamBattle() )
+		{
+			// Hypersonic @feature (AI team battle) "Iran" = the first Iran player, "Enemy" = the first player of another team
+			size_t i;
+			m_iran = m_enemy = nullptr;
+			Int iranTeam = 0;
+			for( i = 0; i < m_teamPlayers.size(); ++i )
+			{
+				BattlePlayer &bp = m_teamPlayers[i];
+				bp.m_player = ThePlayerList->getPlayerFromSlotIndex( (Int)i + 1 );
+				AsciiString name;
+				name.format( "p%d", (Int)i + 1 );
+				m_sides.push_back( bp.m_player );
+				m_sideNames.push_back( name );
+				if( m_iran == nullptr && bp.m_player && bp.m_faction.compareNoCase( "FactionIran" ) == 0 )
+				{
+					m_iran = bp.m_player;
+					iranTeam = bp.m_team;
+				}
+				event( "game started: p%d = player %d (%s, %s), team %d", (Int)i + 1, bp.m_player ? bp.m_player->getPlayerIndex() : -1,
+					bp.m_player && bp.m_player->getPlayerTemplate() ? bp.m_player->getPlayerTemplate()->getName().str() : "?",
+					bp.m_player && bp.m_player->getPlayerType() == PLAYER_COMPUTER ? "AI" : "NOT AI", bp.m_team );
+				if( bp.m_player == nullptr )
+					event( "ERROR AI team battle: p%d missing", (Int)i + 1 );
+			}
+			for( i = 0; i < m_teamPlayers.size() && m_enemy == nullptr; ++i )
+				if( m_teamPlayers[i].m_team != iranTeam )
+					m_enemy = m_teamPlayers[i].m_player;
+			// allies check (the game sets the relationships from the slot teams)
+			for( i = 0; i < m_teamPlayers.size(); ++i )
+				for( size_t j = 0; j < m_teamPlayers.size(); ++j )
+				{
+					Player *a = m_teamPlayers[i].m_player;
+					Player *b = m_teamPlayers[j].m_player;
+					if( i == j || a == nullptr || b == nullptr )
+						continue;
+					const Bool sameTeam = m_teamPlayers[i].m_team == m_teamPlayers[j].m_team;
+					const Relationship r = a->getRelationship( b->getDefaultTeam() );
+					if( sameTeam != ( r == ALLIES ) )
+						event( "WARNING p%d -> p%d relationship %d but teams %d / %d", (Int)i + 1, (Int)j + 1, (Int)r,
+							m_teamPlayers[i].m_team, m_teamPlayers[j].m_team );
+				}
+			event( "local player %d (observer: %s)", local ? local->getPlayerIndex() : -1, local && local->isPlayerObserver() ? "yes" : "NO" );
+		}
+		else
+		{
 		m_iran = ThePlayerList->getPlayerFromSlotIndex( 1 );
 		m_enemy = ThePlayerList->getPlayerFromSlotIndex( 2 );
-		m_started = TRUE;
-		const Player *local = ThePlayerList->getLocalPlayer();
+		m_sides.push_back( m_iran );
+		m_sides.push_back( m_enemy );
+		m_sideNames.push_back( "iran" );
+		m_sideNames.push_back( "enemy" );
 		event( "game started: AI battle, Iran player %d (%s, %s), enemy player %d (%s, %s), local player %d (observer: %s)",
 			m_iran ? m_iran->getPlayerIndex() : -1,
 			m_iran && m_iran->getPlayerTemplate() ? m_iran->getPlayerTemplate()->getName().str() : "?",
@@ -608,12 +741,31 @@ void HypersonicScenario::onGameStarted()
 			local ? local->getPlayerIndex() : -1, local && local->isPlayerObserver() ? "yes" : "NO" );
 		if( m_iran == nullptr || m_enemy == nullptr )
 			event( "ERROR AI battle: Iran or enemy player missing" );
+		}
+		m_started = TRUE;
+		m_built.resize( m_sides.size() );
+		m_upgradesDone.resize( m_sides.size() );
+		m_busySamples.resize( m_sides.size() );
+		m_allSamples.resize( m_sides.size() );
 
 		AsciiString battlePath;
 		battlePath.format( "%s\\battle.csv", m_outputDir.str() );
 		m_battle = fopen( battlePath.str(), "w" );
 		m_battleStartMs = timeGetTime();
-		if( m_battle )
+		if( m_battle && isTeamBattle() )
+		{
+			// Hypersonic @feature (AI team battle) the same seven columns per player, prefixed p1_..p7_
+			fprintf( m_battle, "time_min,wall_s" );
+			for( size_t i = 0; i < m_sideNames.size(); ++i )
+			{
+				const char *n = m_sideNames[i].str();
+				fprintf( m_battle, ",%s_money,%s_units,%s_buildings,%s_units_killed,%s_units_lost,%s_buildings_killed,%s_buildings_lost",
+					n, n, n, n, n, n, n );
+			}
+			fprintf( m_battle, "\n" );
+			fflush( m_battle );
+		}
+		else if( m_battle )
 		{
 			fprintf( m_battle, "time_min,wall_s,"
 				"iran_money,iran_units,iran_buildings,iran_units_killed,iran_units_lost,iran_buildings_killed,iran_buildings_lost,"
@@ -1061,7 +1213,11 @@ void HypersonicScenario::logicUpdate()
 
 	// Hypersonic @feature (D-071 AI battle harness) a line every 60 game seconds; quit at the first defeat
 	// (VictoryConditions has updated this frame, just before this call)
-	if( m_aiBattle && m_iran && m_enemy )
+	if( m_aiBattle && isTeamBattle() )
+	{
+		updateTeamBattle( frame );	// Hypersonic @feature (AI team battle)
+	}
+	else if( m_aiBattle && m_iran && m_enemy )
 	{
 		if( frame == 0 )
 			m_battleStartMs = timeGetTime();
@@ -1134,14 +1290,25 @@ void HypersonicScenario::updateStrikes( Bool atEnd )
 // Hypersonic @feature (D-071 AI battle harness) living units (infantry, vehicles, aircraft; no projectiles) and
 // finished buildings of the two players.
 //-------------------------------------------------------------------------------------------------
-void HypersonicScenario::countObjects( BattleStats *iran, BattleStats *enemy ) const
+Int HypersonicScenario::sideOf( const Player *player ) const
 {
-	iran->m_units = iran->m_buildings = 0;
-	enemy->m_units = enemy->m_buildings = 0;
+	if( player == nullptr )
+		return -1;
+	for( size_t i = 0; i < m_sides.size(); ++i )
+		if( m_sides[i] == player )
+			return (Int)i;
+	return -1;
+}
+
+void HypersonicScenario::countObjects( std::vector<BattleStats> &all ) const
+{
+	all.resize( m_sides.size() );
+	for( size_t i = 0; i < all.size(); ++i )
+		all[i].m_units = all[i].m_buildings = 0;
 	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 	{
-		const Player *owner = obj->getControllingPlayer();
-		BattleStats *stats = owner == m_iran ? iran : owner == m_enemy ? enemy : nullptr;
+		const Int side = sideOf( obj->getControllingPlayer() );
+		BattleStats *stats = side >= 0 ? &all[side] : nullptr;
 		if( stats == nullptr || obj->isEffectivelyDead() )
 			continue;
 		if( obj->isKindOf( KINDOF_STRUCTURE ) )
@@ -1160,15 +1327,20 @@ void HypersonicScenario::countObjects( BattleStats *iran, BattleStats *enemy ) c
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::writeBattleLine()
 {
-	if( m_battle == nullptr || m_iran == nullptr || m_enemy == nullptr )
+	if( m_battle == nullptr || m_sides.empty() )
 		return;
-	BattleStats stats[2];
-	countObjects( &stats[0], &stats[1] );
-	Player *players[2] = { m_iran, m_enemy };
+	std::vector<BattleStats> stats;
+	countObjects( stats );
 	fprintf( m_battle, "%.1f,%.0f", (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f,
 		(Real)( timeGetTime() - m_battleStartMs ) / 1000.0f );
-	for( Int i = 0; i < 2; ++i )
+	for( size_t i = 0; i < m_sides.size(); ++i )
 	{
+		Player *const *players = &m_sides[0];
+		if( players[i] == nullptr )
+		{
+			fprintf( m_battle, ",,,,,,," );
+			continue;
+		}
 		ScoreKeeper *score = players[i]->getScoreKeeper();
 		fprintf( m_battle, ",%u,%d,%d,%d,%d,%d,%d", players[i]->getMoney()->countMoney(), stats[i].m_units, stats[i].m_buildings,
 			score->getTotalUnitsDestroyed(), score->getTotalUnitsLost(), score->getTotalBuildingsDestroyed(), score->getTotalBuildingsLost() );
@@ -1184,14 +1356,12 @@ void HypersonicScenario::writeBattleLine()
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::sampleProduction()
 {
-	if( m_production == nullptr || m_iran == nullptr || m_enemy == nullptr )
+	if( m_production == nullptr || m_sides.empty() )
 		return;
-	Player *players[2] = { m_iran, m_enemy };
 	const Real minutes = (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f;
 	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 	{
-		const Player *owner = obj->getControllingPlayer();
-		const Int side = owner == m_iran ? 0 : owner == m_enemy ? 1 : -1;
+		const Int side = sideOf( obj->getControllingPlayer() );
 		if( side < 0 || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
 			continue;
 		const AsciiString &name = obj->getTemplate()->getName();
@@ -1211,16 +1381,18 @@ void HypersonicScenario::sampleProduction()
 			}
 		}
 	}
-	for( Int i = 0; i < 2; ++i )
+	for( size_t i = 0; i < m_sides.size(); ++i )
 	{
+		if( m_sides[i] == nullptr )
+			continue;
 		for( UpgradeTemplate *up = TheUpgradeCenter->firstUpgradeTemplate(); up; up = up->friend_getNext() )
 		{
-			if( up->getUpgradeType() != UPGRADE_TYPE_PLAYER || !players[i]->hasUpgradeComplete( up ) )
+			if( up->getUpgradeType() != UPGRADE_TYPE_PLAYER || !m_sides[i]->hasUpgradeComplete( up ) )
 				continue;
 			if( m_upgradesDone[i].find( up->getUpgradeName() ) != m_upgradesDone[i].end() )
 				continue;
 			m_upgradesDone[i][up->getUpgradeName()] = TRUE;
-			fprintf( m_production, "%.2f,%s,upgrade,%s,1,\n", minutes, i == 0 ? "iran" : "enemy", up->getUpgradeName().str() );
+			fprintf( m_production, "%.2f,%s,upgrade,%s,1,\n", minutes, m_sideNames[i].str(), up->getUpgradeName().str() );
 		}
 	}
 }
@@ -1234,9 +1406,9 @@ void HypersonicScenario::writeProduction()
 	if( m_production == nullptr )
 		return;
 	const Real minutes = (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f;
-	for( Int i = 0; i < 2; ++i )
+	for( size_t i = 0; i < m_sides.size(); ++i )
 	{
-		const char *side = i == 0 ? "iran" : "enemy";
+		const char *side = m_sideNames[i].str();
 		for( std::map<AsciiString, Int>::const_iterator it = m_built[i].begin(); it != m_built[i].end(); ++it )
 			fprintf( m_production, "%.1f,%s,built,%s,%d,\n", minutes, side, it->first.str(), it->second );
 		for( std::map<AsciiString, Int>::const_iterator jt = m_allSamples[i].begin(); jt != m_allSamples[i].end(); ++jt )
@@ -1250,6 +1422,11 @@ void HypersonicScenario::writeProduction()
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::writeResult( const char *winner )
 {
+	if( isTeamBattle() )
+	{
+		writeTeamResult( winner );	// Hypersonic @feature (AI team battle)
+		return;
+	}
 	AsciiString path;
 	path.format( "%s\\result.txt", m_outputDir.str() );
 	FILE *file = fopen( path.str(), "w" );
@@ -1268,8 +1445,8 @@ void HypersonicScenario::writeResult( const char *winner )
 	fprintf( file, "enemy %s %s\n", m_enemyFaction.str(), aiSlotName( m_enemySlotState ) );
 	if( m_iran && m_enemy )
 	{
-		BattleStats stats[2];
-		countObjects( &stats[0], &stats[1] );
+		std::vector<BattleStats> stats;
+		countObjects( stats );
 		Player *players[2] = { m_iran, m_enemy };
 		fprintf( file, "\n%-18s %10s %10s\n", "stat", "Iran", "Enemy" );
 		ScoreKeeper *a = players[0]->getScoreKeeper();
@@ -1300,6 +1477,178 @@ void HypersonicScenario::writeResult( const char *winner )
 	}
 	fclose( file );
 	event( "AI battle over: winner %s at %.1f min (%.2f game s per real s)", winner, gameSeconds / 60.0f,
+		wallSeconds > 0.0f ? gameSeconds / wallSeconds : 0.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (AI team battle) once a logic frame: battle.csv / production.csv, eliminations (a player whose
+// objects are gone, as VictoryConditions judges it), and the end when only one team has players left.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::updateTeamBattle( Int frame )
+{
+	if( frame == 0 )
+		m_battleStartMs = timeGetTime();
+	if( frame % LOGICFRAMES_PER_SECOND == 0 )
+		sampleProduction();
+	if( frame > 0 && frame % BATTLE_LINE_FRAMES == 0 )
+	{
+		writeBattleLine();
+		writeProduction();
+	}
+	if( frame <= 1 )
+		return;
+
+	Int teamsLeft = 0;
+	Int lastTeam = 0;
+	Bool teamSeen[5] = { FALSE, FALSE, FALSE, FALSE, FALSE };
+	for( size_t i = 0; i < m_teamPlayers.size(); ++i )
+	{
+		BattlePlayer &bp = m_teamPlayers[i];
+		if( bp.m_player == nullptr )
+			continue;
+		if( bp.m_eliminatedFrame < 0 && TheVictoryConditions->hasSinglePlayerBeenDefeated( bp.m_player ) )
+		{
+			bp.m_eliminatedFrame = frame;
+			bp.m_eliminationOrder = ++m_eliminations;
+			event( "ELIMINATED p%d %s (team %d) at %.2f min, #%d out", (Int)i + 1, bp.m_faction.str(), bp.m_team,
+				(Real)frame / LOGICFRAMES_PER_SECOND / 60.0f, bp.m_eliminationOrder );
+		}
+		if( bp.m_eliminatedFrame < 0 && !teamSeen[bp.m_team] )
+		{
+			teamSeen[bp.m_team] = TRUE;
+			++teamsLeft;
+			lastTeam = bp.m_team;
+		}
+	}
+	if( teamsLeft <= 1 )
+	{
+		AsciiString winner;
+		if( teamsLeft == 1 )
+			winner.format( "team %d", lastTeam );
+		else
+			winner = "none (all defeated)";
+		finish( winner.str() );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (AI team battle) result.txt: winner, the players, a per-player stats table, the elimination
+// order, and each player's living objects at the end.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeTeamResult( const char *winner )
+{
+	size_t i;
+	AsciiString path;
+	path.format( "%s\\result.txt", m_outputDir.str() );
+	FILE *file = fopen( path.str(), "w" );
+	if( file == nullptr )
+		return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const Real gameSeconds = (Real)frame / LOGICFRAMES_PER_SECOND;
+	const Real wallSeconds = (Real)( timeGetTime() - m_battleStartMs ) / 1000.0f;
+	fprintf( file, "winner %s\n", winner );
+	fprintf( file, "game_time_min %.2f\n", gameSeconds / 60.0f );
+	fprintf( file, "frames %u\n", frame );
+	fprintf( file, "real_time_s %.0f\n", wallSeconds );
+	fprintf( file, "speed_game_s_per_real_s %.2f\n", wallSeconds > 0.0f ? gameSeconds / wallSeconds : 0.0f );
+	fprintf( file, "map %s\n", m_mapName.str() );
+	for( i = 0; i < m_teamPlayers.size(); ++i )
+	{
+		const BattlePlayer &bp = m_teamPlayers[i];
+		fprintf( file, "p%d %s %s team %d start %d player %d\n", (Int)i + 1, bp.m_faction.str(), aiSlotName( bp.m_slotState ),
+			bp.m_team, bp.m_start + 1, bp.m_player ? bp.m_player->getPlayerIndex() : -1 );
+	}
+
+	std::vector<BattleStats> stats;
+	countObjects( stats );
+	const size_t n = m_teamPlayers.size();
+	fprintf( file, "\n%-18s", "stat" );
+	for( i = 0; i < n; ++i )
+	{
+		AsciiString head;
+		head.format( "p%d", (Int)i + 1 );
+		fprintf( file, " %10s", head.str() );
+	}
+	fprintf( file, "\n%-18s", "faction" );
+	for( i = 0; i < n; ++i )
+	{
+		AsciiString f = m_teamPlayers[i].m_faction;
+		if( f.startsWith( "Faction" ) )
+			f = AsciiString( f.str() + 7 );
+		fprintf( file, " %10s", f.str() );
+	}
+	fprintf( file, "\n%-18s", "team" );
+	for( i = 0; i < n; ++i )
+		fprintf( file, " %10d", m_teamPlayers[i].m_team );
+	fprintf( file, "\n" );
+	static const char *const names[] = { "units_built", "units_lost", "units_killed", "buildings_built", "buildings_lost",
+		"buildings_killed", "money_earned", "money_spent", "money_now", "units_alive", "buildings_alive" };
+	for( Int row = 0; row < 11; ++row )
+	{
+		fprintf( file, "%-18s", names[row] );
+		for( i = 0; i < n; ++i )
+		{
+			Player *p = m_teamPlayers[i].m_player;
+			if( p == nullptr )
+			{
+				fprintf( file, " %10s", "-" );
+				continue;
+			}
+			ScoreKeeper *k = p->getScoreKeeper();
+			Int v = 0;
+			switch( row )
+			{
+				case 0: v = k->getTotalUnitsBuilt(); break;
+				case 1: v = k->getTotalUnitsLost(); break;
+				case 2: v = k->getTotalUnitsDestroyed(); break;
+				case 3: v = k->getTotalBuildingsBuilt(); break;
+				case 4: v = k->getTotalBuildingsLost(); break;
+				case 5: v = k->getTotalBuildingsDestroyed(); break;
+				case 6: v = k->getTotalMoneyEarned(); break;
+				case 7: v = k->getTotalMoneySpent(); break;
+				case 8: v = (Int)p->getMoney()->countMoney(); break;
+				case 9: v = stats[i].m_units; break;
+				default: v = stats[i].m_buildings; break;
+			}
+			fprintf( file, " %10d", v );
+		}
+		fprintf( file, "\n" );
+	}
+	fprintf( file, "%-18s", "eliminated_min" );
+	for( i = 0; i < n; ++i )
+	{
+		AsciiString t;
+		if( m_teamPlayers[i].m_eliminatedFrame >= 0 )
+			t.format( "%.2f", (Real)m_teamPlayers[i].m_eliminatedFrame / LOGICFRAMES_PER_SECOND / 60.0f );
+		else
+			t = "-";
+		fprintf( file, " %10s", t.str() );
+	}
+	fprintf( file, "\n%-18s", "eliminated_order" );
+	for( i = 0; i < n; ++i )
+	{
+		if( m_teamPlayers[i].m_eliminationOrder > 0 )
+			fprintf( file, " %10d", m_teamPlayers[i].m_eliminationOrder );
+		else
+			fprintf( file, " %10s", "-" );
+	}
+	fprintf( file, "\n" );
+
+	for( i = 0; i < n; ++i )
+	{
+		Player *p = m_teamPlayers[i].m_player;
+		if( p == nullptr )
+			continue;
+		std::map<AsciiString, Int> alive;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+			if( obj->getControllingPlayer() == p && !obj->isEffectivelyDead() && !obj->isKindOf( KINDOF_PROJECTILE ) )
+				++alive[obj->getTemplate()->getName()];
+		fprintf( file, "\np%d %s objects alive at the end:\n", (Int)i + 1, m_teamPlayers[i].m_faction.str() );
+		for( std::map<AsciiString, Int>::const_iterator it = alive.begin(); it != alive.end(); ++it )
+			fprintf( file, "  %s x%d\n", it->first.str(), it->second );
+	}
+	fclose( file );
+	event( "AI team battle over: winner %s at %.1f min (%.2f game s per real s)", winner, gameSeconds / 60.0f,
 		wallSeconds > 0.0f ? gameSeconds / wallSeconds : 0.0f );
 }
 

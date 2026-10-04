@@ -531,40 +531,65 @@ void MunitionMagazineUpdate::restockForComputer()
 	Object *facility = getObject();
 	Player *player = facility->getControllingPlayer();
 	UnsignedInt now = TheGameLogic->getFrame();
-	if( data->m_computerRestockReserve < 0 || player == nullptr || player->getPlayerType() != PLAYER_COMPUTER
+	if( data->m_computerRestockReserve < 0 || player == 0 || player->getPlayerType() != PLAYER_COMPUTER
 		|| now < m_nextRestockFrame || m_munitions.empty() )
 		return;
 	m_nextRestockFrame = now + RESTOCK_CHECK_FRAMES;
 
 	ProductionUpdateInterface *pu = facility->getProductionUpdateInterface();
-	if( pu == nullptr || pu->getProductionCount() > 0 )
+	if( pu == 0 || pu->getProductionCount() > 0 )
 		return;
 
-	Int count = (Int)m_munitions.size();
-	for( Int k = 0; k < count; ++k )
+	// Hypersonic @feature (D-122) captured facilities on other factions retain their old restock.
+	if( player->getSide() != "Iran" )
 	{
-		Int index = (m_restockIndex + k) % count;
-		const ThingTemplate *munition = m_munitions[index];
-		if( munition == nullptr )
-			continue;
+		Int count = (Int)m_munitions.size();
+		for( Int k = 0; k < count; ++k )
+		{
+			Int index = (m_restockIndex + k) % count;
+			const ThingTemplate *munition = m_munitions[index];
+			if( munition == 0 )
+				continue;
 
+			Int free = 0;
+			for( std::vector<Launcher>::const_iterator it = m_launchers.begin(); it != m_launchers.end(); ++it )
+			{
+				if( it->m_state == LAUNCHER_EMPTY && munition->isEquivalentTo( it->m_munition ) )
+					++free;
+			}
+			if( getStoredCount( munition ) >= free )
+				continue;
+			if( getStoredSize() + getMunitionSize( munition ) > getCapacity() )
+				continue;
+			if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
+				continue;
+			if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) )
+			{
+				m_restockIndex = (index + 1) % count;
+				return;
+			}
+		}
+		return;
+	}
+
+	// Hypersonic @feature (D-122) fill the three jet pads first; slow drones need a safe
+	// building opportunity. No reserve-magazine accumulation and no cheap fallback below the reserve.
+	const char *order[3] = { "IranAirShahed238", "IranAirArash", "IranAirShahed136" };
+	for( Int priority = 0; priority < 3; ++priority )
+	{
+		const ThingTemplate *munition = TheThingFactory->findTemplate( order[priority] );
+		if( munition == 0 || findMunitionIndex( munition ) < 0 ) continue;
 		Int free = 0;
 		for( std::vector<Launcher>::const_iterator it = m_launchers.begin(); it != m_launchers.end(); ++it )
-		{
-			if( it->m_state == LAUNCHER_EMPTY && munition->isEquivalentTo( it->m_munition ) )
-				++free;
-		}
-		if( getStoredCount( munition ) >= free )
-			continue;
-		if( getStoredSize() + getMunitionSize( munition ) > getCapacity() )
-			continue;
+			if( it->m_state == LAUNCHER_EMPTY && munition->isEquivalentTo( it->m_munition ) ) ++free;
+		if( getStoredCount( munition ) >= free ) continue;
+		// Jets seed the mixed salvo pool (at most three pads); otherwise both the jet and
+		// heavy-drone probes could wait forever for the other half of a defense salvo.
+		if( priority > 0 && !iranComputerMunitionHasTarget( facility, munition, getLauncherCount( munition ) ) ) continue;
+		if( getStoredSize() + getMunitionSize( munition ) > getCapacity() ) continue;
 		if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
-			continue;
-		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) )
-		{
-			m_restockIndex = (index + 1) % count;
 			return;
-		}
+		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) ) return;
 	}
 }
 

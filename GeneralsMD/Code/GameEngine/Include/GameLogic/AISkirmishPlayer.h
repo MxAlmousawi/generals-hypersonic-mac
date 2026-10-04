@@ -100,6 +100,10 @@ protected:
 	void adjustBuildList(BuildListInfo *list);
 	Int getMyEnemyPlayerIndex();
 	void acquireEnemy();
+	// Hypersonic @feature (D-126, D-128) the Iran AIs of a team share one enemy: the closest
+	Bool isIranTeamTargeting() const;
+	Player *getIranTeamLeader();
+	void acquireIranEnemy();
 
 protected:
 	Int m_curFrontBaseDefense; // First is 0.
