@@ -74,6 +74,7 @@ public:
 	virtual UnsignedInt getReadyFrame() const override;
 	virtual Int getShortcutReadyCount() const override;
 	virtual Bool isValidTargetLocation( const Coord3D *loc ) const override;
+	virtual const ThingTemplate *getMunitionTemplate() const override { return m_munition; }	///< Hypersonic @feature D-110
 
 	virtual void doSpecialPower( UnsignedInt commandOptions ) override { return; }	// needs a target
 	virtual void doSpecialPowerAtObject( Object *obj, UnsignedInt commandOptions ) override;

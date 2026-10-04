@@ -52,6 +52,7 @@ class Object;
 class Player;
 class Thing;
 class ThingTemplate;
+class WeaponTemplate;
 
 //-------------------------------------------------------------------------------------------------
 /** What production, the launch power and the UI ask of a launch facility magazine. */
@@ -83,6 +84,12 @@ public:
 	/// waiting here will take, so a purchase beyond the magazine's room can still go straight onto one; 0 for
 	/// launcher kinds without overflow (the Ballistic Missile Facility keeps its capacity rule).
 	virtual Int getUnclaimedLauncherCount( const ThingTemplate *munition ) const { return 0; }
+
+	/// Hypersonic @feature Iran AI strike targeting (D-110): the weapon whose blast a munition of this type
+	/// delivers (nullptr: unknown), and the launches ordered at a target object that have not fired yet (a TEL or
+	/// silo gate out on its sortie): fills up to 'max' target IDs and munition types, returns how many.
+	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const { return nullptr; }
+	virtual Int getPendingLaunches( ObjectID *targets, const ThingTemplate **munitions, Int max ) const { return 0; }
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -153,6 +160,7 @@ public:
 	virtual UnsignedInt getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const override { if( gapFrames ) *gapFrames = 0; return 0; }
 	virtual Bool getLauncherTurn( Int index, Real *angle ) const override;
 	virtual Int getUnclaimedLauncherCount( const ThingTemplate *munition ) const override;
+	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const override;	///< Hypersonic @feature D-110
 
 private:
 

@@ -79,6 +79,9 @@ public:
 	// Hypersonic @feature Launch facilities (D-040): FALSE when this source cannot fire at the location (a missile's
 	// minimum range); ActionManager shows the invalid cursor. Read-only, the client asks.
 	virtual Bool isValidTargetLocation( const Coord3D *loc ) const { return TRUE; }
+
+	// Hypersonic @feature Iran AI strike targeting (D-110): the munition this source launches, or nullptr.
+	virtual const ThingTemplate *getMunitionTemplate() const { return nullptr; }
 };
 
 //-------------------------------------------------------------------------------------------------

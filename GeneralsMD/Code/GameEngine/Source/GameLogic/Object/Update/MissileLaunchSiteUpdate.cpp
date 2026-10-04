@@ -259,6 +259,31 @@ UnsignedInt MissileLaunchSiteUpdate::getLaunchGapReadyFrame( UnsignedInt *gapFra
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Iran AI strike targeting (D-110): the launcher's weapon delivers the missile's blast.
+//-------------------------------------------------------------------------------------------------
+const WeaponTemplate *MissileLaunchSiteUpdate::getMunitionWeapon( const ThingTemplate *munition ) const
+{
+	return getLaunchWeapon( findMunitionIndex( munition ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Iran AI strike targeting (D-110): sorties ordered at an object whose missile has not left.
+//-------------------------------------------------------------------------------------------------
+Int MissileLaunchSiteUpdate::getPendingLaunches( ObjectID *targets, const ThingTemplate **munitions, Int max ) const
+{
+	Int count = 0;
+	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end() && count < max; ++it )
+	{
+		if( it->m_state != SITE_SORTIE || it->m_munition == nullptr || it->m_targetID == INVALID_ID )
+			continue;
+		targets[count] = it->m_targetID;
+		munitions[count] = it->m_munition;
+		++count;
+	}
+	return count;
+}
+
+//-------------------------------------------------------------------------------------------------
 // World positions of a site: the exit (TEL door / silo gate) and the pad (the exit for silo gates), and the
 // heading the launcher faces (outward). Missing bones fall back to the facility's own position.
 //-------------------------------------------------------------------------------------------------

@@ -248,6 +248,24 @@ Int MunitionMagazineUpdate::findEmptyLauncher( const ThingTemplate *munition ) c
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Iran AI strike targeting (D-110): a drone delivers its CruiseFlightUpdate Warhead.
+const WeaponTemplate *MunitionMagazineUpdate::getMunitionWeapon( const ThingTemplate *munition ) const
+{
+	if( munition == nullptr || !storesMunition( munition ) )
+		return nullptr;
+	const ModuleInfo &info = munition->getBehaviorModuleInfo();
+	for( Int i = 0; i < info.getCount(); ++i )
+	{
+		if( info.getNthName( i ) == "CruiseFlightUpdate" )
+		{
+			const CruiseFlightUpdateModuleData *data = (const CruiseFlightUpdateModuleData *)info.getNthData( i );
+			return data != nullptr ? data->m_warhead : nullptr;
+		}
+	}
+	return nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
 // Hypersonic @feature Pad overflow (D-080): empty launchers of this type less the munitions of this type that
 // already wait for one (stored or overflow). Launchers being loaded are not empty. The purchase check
 // (ProductionUpdate::hasMagazineRoomFor) also subtracts the ones queued.

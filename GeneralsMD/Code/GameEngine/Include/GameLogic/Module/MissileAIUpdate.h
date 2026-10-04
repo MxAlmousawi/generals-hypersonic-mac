@@ -161,6 +161,7 @@ public:
 	// Hypersonic @fix (D-048): the missile is placed on its arc directly, so its physics velocity is zero; this is its
 	// true motion (the step it flies in the coming frame, per frame) for the SAM lead solver and the proximity fuse.
 	void getBallisticVelocity( Coord3D *vel ) const;
+	const Coord3D *getOriginalTargetPos() const { return &m_originalTargetPos; }	///< Hypersonic @feature (D-110) where it was fired (scatter applied)
 
 
 protected:

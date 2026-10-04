@@ -86,6 +86,11 @@
 #include "GameLogic/Weapon.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/HypersonicScenario.h"
+#include "GameLogic/Module/CruiseFlightUpdate.h"
+#include "GameLogic/Module/HitChanceBehavior.h"
+#include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/MunitionMagazineUpdate.h"
 
 
 // Kind of hacky, but we need to dance on the guts of the terrain.
@@ -4226,10 +4231,11 @@ void ScriptActions::doNamedFireSpecialPowerAtWaypoint( const AsciiString& unit, 
 //-------------------------------------------------------------------------------------------------
 /** doNamedFireSpecialPowerAtArea */
 //-------------------------------------------------------------------------------------------------
+// D-078 target choice, kept for comparison runs (scenario MunitionPicker = Legacy, D-110).
 // A small munition should hit a unit it can destroy; a ballistic missile should remove a
 // valuable building. The stock area search is designed for large superweapons and can aim
 // a single-warhead strike between buildings. Check each launcher's range before choosing.
-static Object *findIranMunitionTarget( Player *enemy, SpecialPowerModuleInterface *module,
+static Object *findIranMunitionTargetD078( Player *enemy, SpecialPowerModuleInterface *module,
 	SpecialPowerType type )
 {
 	Object *best = nullptr;
@@ -4292,6 +4298,490 @@ static Object *findIranMunitionTarget( Player *enemy, SpecialPowerModuleInterfac
 	return best;
 }
 
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Iran AI strike targeting (Generals Hypersonic D-110). The launch scripts fire a munition
+// only at a target that the launch is expected to destroy: this munition alone, or together with the other
+// loaded munitions of its group (missiles: Fateh-110, Kheibar Shekan, Fattah; drones: Shahed-136/238, Arash)
+// fired at it as a salvo, after what is already on its way there. Expected damage per munition = armor-adjusted
+// blast damage averaged over the uniform scatter disc (primary/secondary radius plus the target's bounding
+// radius), times the chance it is not shot down: every enemy interceptor in range of the target gets
+// IRAN_STRIKE_SHOTS_PER_DEFENSE shots per salvo, shared by the munitions of the salvo, each rolling the
+// munition's hit chance (missiles: SAM-class weapons only; drones: anti-air weapons, lasers their laser chance).
+// Among the killable targets the most valuable wins (cost x role); a salvo already under way is finished first.
+// Nothing killable and worth it: hold the munition (no launch). Synced logic only (object scan in list order).
+//-------------------------------------------------------------------------------------------------
+static const Real IRAN_STRIKE_SHOTS_PER_DEFENSE = 4.0f;	///< interceptor shots per defense in range, per salvo
+static const Real IRAN_STRIKE_KILL_MARGIN = 1.1f;				///< expected damage must exceed the target's health by this
+static const Real IRAN_STRIKE_WORTH = 0.5f;							///< target value x role must be at least this x the munitions' cost
+static const Real IRAN_STRIKE_AIM_REACH = 80.0f;				///< a munition in the air counts for targets this close to its aim point (+ radius)
+enum { IRAN_STRIKE_MAX_POOL = 16 };											///< munitions considered for one salvo
+
+struct IranMunitionInfo
+{
+	const ThingTemplate *m_munition;
+	const WeaponTemplate *m_weapon;
+	Real m_hitChance;				///< one interceptor shot's chance to bring it down (SAM or gun)
+	Real m_laserHitChance;	///< ... a laser shot's
+	Bool m_drone;
+	Real m_cost;
+	Real m_scatter;					///< scatter radius with the player's guidance upgrades
+	Real m_damageScale;			///< Improved Warheads
+};
+
+struct IranStrikeDefense
+{
+	Coord3D m_pos;
+	Real m_samRange;		///< 0: none
+	Real m_laserRange;
+	Real m_gunRange;		///< any other anti-air weapon
+};
+
+struct IranStrikeCommitted
+{
+	ObjectID m_target;	///< a sortie ordered at this object; INVALID_ID: in the air, aimed at m_aim
+	Coord3D m_aim;
+	Int m_info;
+};
+
+static Int findIranMunitionInfo( const std::vector<IranMunitionInfo> &infos, const ThingTemplate *munition )
+{
+	if( munition == nullptr )
+		return -1;
+	for( size_t i = 0; i < infos.size(); ++i )
+		if( munition->isEquivalentTo( infos[i].m_munition ) )
+			return (Int)i;
+	return -1;
+}
+
+static Int addIranMunitionInfo( std::vector<IranMunitionInfo> &infos, const ThingTemplate *munition,
+	const MunitionMagazineInterface *magazine, const Object *facility, Bool drone )
+{
+	Int index = findIranMunitionInfo( infos, munition );
+	if( index >= 0 )
+		return index;
+	const WeaponTemplate *weapon = magazine != nullptr ? magazine->getMunitionWeapon( munition ) : nullptr;
+	if( weapon == nullptr )
+		return -1;
+	IranMunitionInfo info;
+	info.m_munition = munition;
+	info.m_weapon = weapon;
+	info.m_hitChance = 0.0f;
+	info.m_laserHitChance = 0.0f;
+	info.m_drone = drone;
+	info.m_cost = (Real)munition->calcCostToBuild( facility->getControllingPlayer() );
+	info.m_scatter = weapon->getScatterRadiusForSource( facility );
+	info.m_damageScale = 1.0f;
+	const ModuleInfo &modules = munition->getBehaviorModuleInfo();
+	for( Int i = 0; i < modules.getCount(); ++i )
+	{
+		if( !( modules.getNthName( i ) == "HitChanceBehavior" ) )
+			continue;
+		const HitChanceBehaviorModuleData *data = (const HitChanceBehaviorModuleData *)modules.getNthData( i );
+		if( data == nullptr )
+			continue;
+		info.m_hitChance = data->m_hitChance;
+		info.m_laserHitChance = data->m_immuneToPointDefense ? 0.0f
+			: ( data->m_laserHitChance >= 0.0f ? data->m_laserHitChance : data->m_hitChance );
+	}
+	const UpgradeTemplate *warheads = TheUpgradeCenter->findUpgrade( "Upgrade_IranImprovedWarheads" );
+	if( warheads != nullptr && facility->getControllingPlayer()->hasUpgradeComplete( warheads ) )
+		info.m_damageScale = 1.25f;	// the missiles' and drones' PLAYER_UPGRADE DAMAGE 125% bonus
+	infos.push_back( info );
+	return (Int)infos.size() - 1;
+}
+
+// Damage one munition does to the target landing 'miss' from its centre (miss < 0: averaged over the scatter disc).
+static Real iranStrikeDamage( const IranMunitionInfo &info, Object *target, Real radius, Real miss )
+{
+	WeaponBonus bonus;
+	const WeaponTemplate *w = info.m_weapon;
+	const Real primary = w->getPrimaryDamage( bonus );
+	const Real secondary = w->getSecondaryDamage( bonus );
+	const Real primaryRadius = w->getPrimaryDamageRadius( bonus ) + radius;
+	Real secondaryRadius = w->getSecondaryDamageRadius( bonus ) + radius;
+	if( secondaryRadius < primaryRadius )
+		secondaryRadius = primaryRadius;
+	Real blast;
+	if( miss >= 0.0f )
+		blast = miss <= primaryRadius ? primary : ( miss <= secondaryRadius ? secondary : 0.0f );
+	else if( info.m_scatter <= 0.0f )
+		blast = primary;
+	else
+	{
+		// uniform over the disc: P(miss <= r) = (r / scatter)^2
+		Real pPrimary = sqr( primaryRadius / info.m_scatter );
+		Real pSecondary = sqr( secondaryRadius / info.m_scatter );
+		if( pPrimary > 1.0f ) pPrimary = 1.0f;
+		if( pSecondary > 1.0f ) pSecondary = 1.0f;
+		blast = pPrimary * primary + ( pSecondary - pPrimary ) * secondary;
+	}
+	DamageInfoInput damage;
+	damage.m_damageType = w->getDamageType();
+	damage.m_amount = blast * info.m_damageScale;
+	return target->estimateDamage( damage );
+}
+
+// Chance that one munition of a salvo of 'salvo' gets through the defenses in reach of the target.
+static Real iranStrikeSurvival( const IranMunitionInfo &info, Int sam, Int laser, Int gun, Int salvo )
+{
+	if( salvo < 1 )
+		salvo = 1;
+	const Int hitDefenses = info.m_drone ? sam + gun : sam;
+	const Int laserDefenses = info.m_drone ? laser : 0;
+	// shots at each munition, rounded up; integer powers (no pow()), so every machine gets the same result
+	const Int perDefense = (Int)IRAN_STRIKE_SHOTS_PER_DEFENSE;
+	const Int shots = ( perDefense * hitDefenses + salvo - 1 ) / salvo;
+	const Int laserShots = ( perDefense * laserDefenses + salvo - 1 ) / salvo;
+	Real survive = 1.0f;
+	for( Int i = 0; i < shots && i < 64; ++i )
+		survive *= 1.0f - info.m_hitChance;
+	for( Int j = 0; j < laserShots && j < 64; ++j )
+		survive *= 1.0f - info.m_laserHitChance;
+	return survive;
+}
+
+// Role weight of a structure as a missile target (D-110 rule 4); parked aircraft and hackers add to 'value'.
+static Real iranStructureRole( Object *target, const Player *enemy, Real radius, Real *value )
+{
+	if( target->isKindOf( KINDOF_FS_AIRFIELD ) )
+	{
+		// parked aircraft die with their airfield (ParkingPlaceBehavior::killAllParkedUnits)
+		Real parked = 0.0f;
+		const Coord3D *at = target->getPosition();
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->getControllingPlayer() != enemy || !obj->isKindOf( KINDOF_AIRCRAFT ) || obj->isKindOf( KINDOF_PROJECTILE )
+				|| obj->isEffectivelyDead() || obj->isAboveTerrain() )
+				continue;
+			const Coord3D *p = obj->getPosition();
+			if( sqr( p->x - at->x ) + sqr( p->y - at->y ) <= sqr( radius + 30.0f ) )
+				parked += (Real)obj->getTemplate()->calcCostToBuild( enemy );
+		}
+		*value += parked;
+		return parked > 0.0f ? 2.5f : 1.5f;
+	}
+	if( target->isKindOf( KINDOF_FS_POWER ) )
+		return target->getObjectCompletedUpgradeMask().any() ? 2.5f : 1.2f;
+	if( target->isKindOf( KINDOF_FS_SUPPLY_CENTER ) || target->isKindOf( KINDOF_FS_BLACK_MARKET )
+		|| target->isKindOf( KINDOF_FS_SUPPLY_DROPZONE ) || target->isKindOf( KINDOF_FS_INTERNET_CENTER )
+		|| target->isKindOf( KINDOF_CASH_GENERATOR ) )
+	{
+		const ContainModuleInterface *contain = target->getContain();
+		const ContainedItemsList *items = contain != nullptr ? contain->getContainedItemsList() : nullptr;
+		if( target->isKindOf( KINDOF_FS_INTERNET_CENTER ) && items != nullptr )
+		{
+			for( ContainedItemsList::const_iterator it = items->begin(); it != items->end(); ++it )
+				*value += (Real)(*it)->getTemplate()->calcCostToBuild( enemy );
+		}
+		return 2.0f;
+	}
+	if( target->isKindOf( KINDOF_FS_SUPERWEAPON ) )
+		return 1.8f;
+	if( target->isKindOf( KINDOF_FS_FACTORY ) || target->isKindOf( KINDOF_FS_BARRACKS ) || target->isKindOf( KINDOF_FS_WARFACTORY ) )
+		return 1.5f;
+	if( target->isKindOf( KINDOF_FS_ADVANCED_TECH ) || target->isKindOf( KINDOF_FS_TECHNOLOGY ) || target->isKindOf( KINDOF_FS_STRATEGY_CENTER ) )
+		return 1.3f;
+	if( target->isKindOf( KINDOF_FS_BASE_DEFENSE ) )
+		return 1.0f;
+	return 0.8f;
+}
+
+static Bool isIranStrikeFrontlineDefense( const Object *obj )
+{
+	return obj->isKindOf( KINDOF_STRUCTURE ) && obj->isKindOf( KINDOF_FS_BASE_DEFENSE ) && !obj->isKindOf( KINDOF_FS_FAKE );
+}
+
+static Object *findIranMunitionTarget( Player *iran, Player *enemy, Object *site, SpecialPowerModuleInterface *module,
+	SpecialPowerType type )
+{
+	const Bool droneGroup = type <= SPECIAL_MUNITION_LAUNCH_3;
+	if( iran == nullptr || enemy == nullptr || site == nullptr )
+		return nullptr;
+
+	// 1. Iran's launch buttons of this group: munition data and loaded counts
+	std::vector<IranMunitionInfo> infos;
+	std::vector<SpecialPowerModuleInterface*> launchers;
+	std::vector<Int> launcherInfo;
+	Int current = -1;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->getControllingPlayer() != iran || !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead()
+			|| obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD )
+			|| ( obj->isDisabled() && obj != site ) )	// a disabled facility cannot launch its part of a salvo
+			continue;
+		for( BehaviorModule **m = obj->getBehaviorModules(); *m; ++m )
+		{
+			SpecialPowerModuleInterface *sp = (*m)->getSpecialPower();
+			if( sp == nullptr || sp->getMunitionTemplate() == nullptr || sp->getSpecialPowerTemplate() == nullptr )
+				continue;
+			const SpecialPowerType spType = sp->getSpecialPowerTemplate()->getSpecialPowerType();
+			if( spType < SPECIAL_MUNITION_LAUNCH_1 || spType > SPECIAL_MUNITION_LAUNCH_6
+				|| ( spType <= SPECIAL_MUNITION_LAUNCH_3 ) != droneGroup )
+				continue;
+			const MunitionMagazineInterface *magazine = nullptr;
+			for( BehaviorModule **b = obj->getBehaviorModules(); *b; ++b )
+			{
+				const MunitionMagazineInterface *mag = (*b)->getMunitionMagazineInterface();
+				if( mag != nullptr && mag->storesMunition( sp->getMunitionTemplate() ) )
+					magazine = mag;
+			}
+			const Int index = addIranMunitionInfo( infos, sp->getMunitionTemplate(), magazine, obj, droneGroup );
+			if( index < 0 )
+				continue;
+			launchers.push_back( sp );
+			launcherInfo.push_back( index );
+			if( sp == module )
+				current = index;
+		}
+	}
+	if( current < 0 )
+		return nullptr;
+
+	// 2. what is already on its way: munitions in the air (aim point known), sorties not yet fired (target known)
+	std::vector<IranStrikeCommitted> committed;
+	for( Object *own = TheGameLogic->getFirstObject(); own; own = own->getNextObject() )
+	{
+		if( own->getControllingPlayer() != iran || own->isEffectivelyDead() )
+			continue;
+		IranStrikeCommitted c;
+		c.m_target = INVALID_ID;
+		c.m_aim.zero();
+		c.m_info = findIranMunitionInfo( infos, own->getTemplate() );
+		if( c.m_info >= 0 )
+		{
+			const CruiseFlightUpdate *flight = CruiseFlightUpdate::findFlight( own );
+			const AIUpdateInterface *ai = own->getAI();
+			const MissileAIUpdate *missile = ai != nullptr ? ai->getMissileAIUpdate() : nullptr;
+			if( flight != nullptr )
+			{
+				if( flight->isWaitingOnLauncher() )
+					continue;	// loaded, counted with its launcher
+				c.m_aim = *flight->getImpactPoint();
+			}
+			else if( missile != nullptr )
+				c.m_aim = *missile->getOriginalTargetPos();
+			else
+				continue;
+			committed.push_back( c );
+			continue;
+		}
+		if( !own->isKindOf( KINDOF_STRUCTURE ) )
+			continue;
+		for( BehaviorModule **b = own->getBehaviorModules(); *b; ++b )
+		{
+			const MunitionMagazineInterface *mag = (*b)->getMunitionMagazineInterface();
+			if( mag == nullptr )
+				continue;
+			ObjectID targets[8];
+			const ThingTemplate *munitions[8];
+			const Int pending = mag->getPendingLaunches( targets, munitions, 8 );
+			for( Int i = 0; i < pending; ++i )
+			{
+				c.m_target = targets[i];
+				c.m_info = findIranMunitionInfo( infos, munitions[i] );
+				if( c.m_info >= 0 )
+					committed.push_back( c );
+			}
+		}
+	}
+
+	// 3. enemy interceptors (disabled ones, e.g. unpowered, do not fire); drones: the nearest enemy base defense
+	std::vector<IranStrikeDefense> defenses;
+	Real frontline = -1.0f;
+	const Coord3D *home = site->getPosition();
+	for( Object *foe = TheGameLogic->getFirstObject(); foe; foe = foe->getNextObject() )
+	{
+		if( foe->isEffectivelyDead() || foe->getTeam() == nullptr || iran->getRelationship( foe->getTeam() ) != ENEMIES
+			|| foe->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || foe->isKindOf( KINDOF_PROJECTILE ) )
+			continue;
+		if( droneGroup && foe->getControllingPlayer() == enemy && isIranStrikeFrontlineDefense( foe ) )
+		{
+			const Real d = sqrtf( sqr( foe->getPosition()->x - home->x ) + sqr( foe->getPosition()->y - home->y ) );
+			if( frontline < 0.0f || d < frontline )
+				frontline = d;
+		}
+		if( foe->isDisabled() )
+			continue;
+		IranStrikeDefense def;
+		def.m_pos = *foe->getPosition();
+		def.m_samRange = def.m_laserRange = def.m_gunRange = 0.0f;
+		for( Int slot = 0; slot < WEAPONSLOT_COUNT; ++slot )
+		{
+			const Weapon *w = foe->getWeaponInWeaponSlot( (WeaponSlotType)slot );
+			if( w == nullptr )
+				continue;
+			const Int anti = w->getAntiMask();
+			const InterceptorClassType cls = w->getTemplate()->getInterceptorClass();
+			const Real range = w->getAttackRange( foe );
+			if( cls == INTERCEPTOR_SAM && ( anti & ( WEAPON_ANTI_AIRBORNE_VEHICLE | WEAPON_ANTI_BALLISTIC_MISSILE | WEAPON_ANTI_SMALL_MISSILE ) ) )
+				def.m_samRange = max( def.m_samRange, range );
+			else if( cls == INTERCEPTOR_LASER )
+				def.m_laserRange = max( def.m_laserRange, range );
+			else if( anti & WEAPON_ANTI_AIRBORNE_VEHICLE )
+				def.m_gunRange = max( def.m_gunRange, range );
+		}
+		if( def.m_samRange > 0.0f || ( droneGroup && ( def.m_laserRange > 0.0f || def.m_gunRange > 0.0f ) ) )
+			defenses.push_back( def );
+	}
+
+	// 4. the most valuable target the launch is expected to destroy
+	Object *best = nullptr;
+	Real bestScore = 0.0f;
+	for( Object *target = TheGameLogic->getFirstObject(); target; target = target->getNextObject() )
+	{
+		if( target->getControllingPlayer() != enemy || target->isEffectivelyDead()
+			|| target->isKindOf( KINDOF_PROJECTILE ) || target->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION )
+			|| target->isKindOf( KINDOF_FS_FAKE )
+			|| ( target->isKindOf( KINDOF_AIRCRAFT ) && target->isAboveTerrain() )
+			|| !module->isValidTargetLocation( target->getPosition() ) )
+			continue;
+		BodyModuleInterface *body = target->getBodyModule();
+		if( body == nullptr || body->getHealth() <= 0.0f )
+			continue;
+		Real value = (Real)target->getTemplate()->calcCostToBuild( enemy );
+		if( value <= 0.0f )
+			continue;
+		const Bool building = target->isKindOf( KINDOF_STRUCTURE );
+		const Bool vehicle = !building && target->isKindOf( KINDOF_VEHICLE );
+		if( !building && !( vehicle && droneGroup ) )
+			continue;	// missiles: structures only (a vehicle has moved on by the time the missile lands)
+
+		const Coord3D *pos = target->getPosition();
+		const Real radius = target->getGeometryInfo().getBoundingSphereRadius();
+		Real role;
+		Int maxSalvo = IRAN_STRIKE_MAX_POOL;
+		if( !droneGroup )
+			role = iranStructureRole( target, enemy, radius, &value );
+		else if( isIranStrikeFrontlineDefense( target ) )
+		{
+			// D-110 rule 2: the base defenses nearest Iran's base first
+			const Real d = sqrtf( sqr( pos->x - home->x ) + sqr( pos->y - home->y ) );
+			const Real front = frontline >= 0.0f ? ( frontline + 300.0f ) / ( d + 300.0f ) : 1.0f;
+			role = 3.0f * front * front;
+		}
+		else if( vehicle )
+		{
+			const AIUpdateInterface *ai = target->getAI();
+			const Bool moving = ai != nullptr && ai->isMoving();
+			role = moving ? 0.5f : 1.5f;
+			if( target->isKindOf( KINDOF_HARVESTER ) )
+				role *= 1.3f;
+			maxSalvo = moving ? 1 : 3;	// a moving vehicle: one drone at most (it may have moved on)
+		}
+		else
+		{
+			Real unused = value;
+			role = iranStructureRole( target, enemy, radius, &unused ) * ( type == SPECIAL_MUNITION_LAUNCH_3 ? 0.8f : 0.3f );
+		}
+
+		// defenses in reach of the target
+		Int sam = 0, laser = 0, gun = 0;
+		for( size_t d = 0; d < defenses.size(); ++d )
+		{
+			const Real distSqr = sqr( defenses[d].m_pos.x - pos->x ) + sqr( defenses[d].m_pos.y - pos->y );
+			if( defenses[d].m_samRange > 0.0f && distSqr <= sqr( defenses[d].m_samRange + radius ) ) ++sam;
+			if( defenses[d].m_laserRange > 0.0f && distSqr <= sqr( defenses[d].m_laserRange + radius ) ) ++laser;
+			if( defenses[d].m_gunRange > 0.0f && distSqr <= sqr( defenses[d].m_gunRange + radius ) ) ++gun;
+		}
+
+		// what is already on its way to it (only munitions expected to do it damage count); their raw damage is
+		// kept so the salvo test below rates them with the same interception sharing as the new munitions
+		enum { MAX_COMMITTED = 32 };
+		Real committedRaw[MAX_COMMITTED];
+		Int committedInfo[MAX_COMMITTED];
+		Int committedCount = 0;
+		for( size_t ci = 0; ci < committed.size() && committedCount < MAX_COMMITTED; ++ci )
+		{
+			const IranStrikeCommitted &c = committed[ci];
+			Real dmg = 0.0f;
+			if( c.m_target == target->getID() )
+				dmg = iranStrikeDamage( infos[c.m_info], target, radius, -1.0f );
+			else if( c.m_target == INVALID_ID )
+			{
+				const Real missSqr = sqr( c.m_aim.x - pos->x ) + sqr( c.m_aim.y - pos->y );
+				if( missSqr <= sqr( radius + IRAN_STRIKE_AIM_REACH ) )
+					dmg = iranStrikeDamage( infos[c.m_info], target, radius, sqrtf( missSqr ) );
+			}
+			if( dmg <= 0.0f )
+				continue;
+			committedRaw[committedCount] = dmg;
+			committedInfo[committedCount] = c.m_info;
+			++committedCount;
+		}
+		// continuing a salvo under way needs no extra margin (so rounding cannot strand it half-fired)
+		const Real need = body->getHealth() * ( committedCount > 0 ? 1.0f : IRAN_STRIKE_KILL_MARGIN );
+		Real committedDamage = 0.0f;
+		for( Int cd = 0; cd < committedCount; ++cd )
+			committedDamage += committedRaw[cd] * iranStrikeSurvival( infos[committedInfo[cd]], sam, laser, gun, committedCount );
+		if( committedDamage >= need )
+			continue;	// already doomed: nothing more to send
+
+		// the salvo: this munition first, then the other loaded ones that can reach the target, strongest first
+		Int pool[IRAN_STRIKE_MAX_POOL];
+		Real poolDamage[IRAN_STRIKE_MAX_POOL];
+		Int poolSize = 0;
+		pool[poolSize++] = current;
+		Bool currentTaken = FALSE;
+		for( size_t l = 0; l < launchers.size() && poolSize < IRAN_STRIKE_MAX_POOL; ++l )
+		{
+			if( !launchers[l]->isValidTargetLocation( pos ) )
+				continue;
+			Int loaded = launchers[l]->getShortcutReadyCount();
+			if( launchers[l] == module && !currentTaken )
+			{
+				--loaded;	// that one is pool[0]
+				currentTaken = TRUE;
+			}
+			for( Int k = 0; k < loaded && poolSize < IRAN_STRIKE_MAX_POOL; ++k )
+				pool[poolSize++] = launcherInfo[l];
+		}
+		for( Int pd = 0; pd < poolSize; ++pd )
+			poolDamage[pd] = iranStrikeDamage( infos[pool[pd]], target, radius, -1.0f );
+		if( poolDamage[0] <= 0.0f )
+			continue;
+		for( Int si = 2; si < poolSize; ++si )	// insertion sort of pool[1..], strongest first
+			for( Int j = si; j > 1 && poolDamage[j] > poolDamage[j - 1]; --j )
+			{
+				const Real dt = poolDamage[j]; poolDamage[j] = poolDamage[j - 1]; poolDamage[j - 1] = dt;
+				const Int it = pool[j]; pool[j] = pool[j - 1]; pool[j - 1] = it;
+			}
+
+		Int salvo = 0;
+		Real salvoCost = 0.0f;
+		for( Int n = 1; n <= poolSize && n <= maxSalvo; ++n )
+		{
+			Real sum = 0.0f, cost = 0.0f;
+			for( Int cq = 0; cq < committedCount; ++cq )
+				sum += committedRaw[cq] * iranStrikeSurvival( infos[committedInfo[cq]], sam, laser, gun, n + committedCount );
+			for( Int q = 0; q < n; ++q )
+			{
+				sum += poolDamage[q] * iranStrikeSurvival( infos[pool[q]], sam, laser, gun, n + committedCount );
+				cost += infos[pool[q]].m_cost;
+			}
+			if( sum >= need )
+			{
+				salvo = n;
+				salvoCost = cost;
+				break;
+			}
+		}
+		if( salvo == 0 )
+			continue;	// not expected to die: a launch would only damage it (D-110 rule 3)
+		if( value * role < IRAN_STRIKE_WORTH * salvoCost )
+			continue;	// not worth the munitions (rule 5)
+
+		Real score = value * role / ( 1.0f + 0.15f * (Real)( salvo - 1 ) );
+		if( committedCount > 0 )
+			score *= 4.0f;	// finish a salvo under way
+		if( score > bestScore )
+		{
+			bestScore = score;
+			best = target;
+		}
+	}
+	return best;
+}
+
 void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &player, const AsciiString& specialPower )
 {
 	Int enemyNdx;
@@ -4328,11 +4818,17 @@ void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &pla
 					if( site == nullptr || site->isDisabled() || site->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) ) continue;
 					SpecialPowerModuleInterface *module = site->getSpecialPowerModule( power );
 					if( module == nullptr || !module->isReady() || !TheSpecialPowerStore->canUseSpecialPower( site, power ) ) continue;
-					Object *target = findIranMunitionTarget( enemyPlayer, module, type );
+					// Hypersonic @feature (D-110) only at a target the launch is expected to destroy; else hold it
+					const Bool legacy = TheHypersonicScenario != nullptr && TheHypersonicScenario->isLegacyMunitionPicker();
+					Object *target = legacy ? findIranMunitionTargetD078( enemyPlayer, module, type )
+						: findIranMunitionTarget( pPlayer, enemyPlayer, site, module, type );
 					if( target != nullptr )
 					{
-					module->doSpecialPowerAtObject( target, COMMAND_FIRED_BY_SCRIPT );
-					return;
+						const Int loadedBefore = module->getShortcutReadyCount();
+						module->doSpecialPowerAtObject( target, COMMAND_FIRED_BY_SCRIPT );
+						if( TheHypersonicScenario != nullptr && module->getShortcutReadyCount() < loadedBefore )
+							TheHypersonicScenario->noteMunitionLaunch( power->getName().str(), target );
+						return;
 					}
 				}
 			}

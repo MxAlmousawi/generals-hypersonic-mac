@@ -39,6 +39,8 @@
 //             (or Duration) and writes result.txt; battle.csv gets a line every 60 game seconds
 //           LowDetail = Yes|No                 lowest client detail (Options "Low" and less); default Yes in an AI battle
 //           DrawEvery = <n>                    render only every n-th frame (client only; screenshot frames always)
+//         Hypersonic @feature (D-110): MunitionPicker = Legacy   the Iran AI aims its launches the D-078 way (comparison
+//           runs); every AI launch at an object is logged in events.txt with the object's fate (STRIKE lines)
 //         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -135,6 +137,8 @@ static const char *aiSlotName( Int state )
 }
 
 static const Int BATTLE_LINE_FRAMES = 60 * LOGICFRAMES_PER_SECOND;	///< battle.csv: a line every 60 game seconds
+static const Int STRIKE_CHECK_FRAMES = LOGICFRAMES_PER_SECOND / 2;	///< Hypersonic @feature (D-110) strike log: how often a target's fate is checked
+static const Real STRIKE_OUTCOME_SECONDS = 90.0f;	///< Hypersonic @feature (D-110) a target that dies this soon after a launch counts as killed
 
 //-------------------------------------------------------------------------------------------------
 /// the names of the set bits, joined by '|'
@@ -187,7 +191,9 @@ HypersonicScenario::HypersonicScenario() :
 	m_lowDetail( -1 ),
 	m_drawEvery( 1 ),
 	m_battle( nullptr ),
+	m_legacyMunitionPicker( FALSE ),
 	m_battleStartMs( 0 ),
+	m_production( nullptr ),
 	m_iran( nullptr ),
 	m_enemy( nullptr ),
 	m_started( FALSE ),
@@ -215,6 +221,8 @@ HypersonicScenario::~HypersonicScenario()
 		fclose( m_events );
 	if( m_battle )
 		fclose( m_battle );
+	if( m_production )
+		fclose( m_production );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -309,6 +317,8 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 	}
 	else if( is( key, "LowDetail" ) && count > 1 )
 		m_lowDetail = isYes( tokens[1] ) ? 1 : 0;
+	else if( is( key, "MunitionPicker" ) && count > 1 )	// Hypersonic @feature (D-110)
+		m_legacyMunitionPicker = is( tokens[1], "Legacy" );
 	else if( is( key, "DrawEvery" ) && count > 1 )
 	{
 		m_drawEvery = atoi( tokens[1].str() );
@@ -609,6 +619,15 @@ void HypersonicScenario::onGameStarted()
 				"iran_money,iran_units,iran_buildings,iran_units_killed,iran_units_lost,iran_buildings_killed,iran_buildings_lost,"
 				"enemy_money,enemy_units,enemy_buildings,enemy_units_killed,enemy_units_lost,enemy_buildings_killed,enemy_buildings_lost\n" );
 			fflush( m_battle );
+		}
+		// Hypersonic @feature (D-112) production log
+		AsciiString productionPath;
+		productionPath.format( "%s\\production.csv", m_outputDir.str() );
+		m_production = fopen( productionPath.str(), "w" );
+		if( m_production )
+		{
+			fprintf( m_production, "time_min,side,kind,name,value,samples\n" );
+			fflush( m_production );
 		}
 
 		while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame < 0 )
@@ -1037,6 +1056,8 @@ void HypersonicScenario::logicUpdate()
 	while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame <= frame )
 		runCommand( m_commands[m_nextCommand++] );
 	writeLog();
+	if( frame % STRIKE_CHECK_FRAMES == 0 )
+		updateStrikes( FALSE );	// Hypersonic @feature (D-110)
 
 	// Hypersonic @feature (D-071 AI battle harness) a line every 60 game seconds; quit at the first defeat
 	// (VictoryConditions has updated this frame, just before this call)
@@ -1044,14 +1065,68 @@ void HypersonicScenario::logicUpdate()
 	{
 		if( frame == 0 )
 			m_battleStartMs = timeGetTime();
+		if( frame % LOGICFRAMES_PER_SECOND == 0 )
+			sampleProduction();	// Hypersonic @feature (D-112)
 		if( frame > 0 && frame % BATTLE_LINE_FRAMES == 0 )
+		{
 			writeBattleLine();
+			writeProduction();	// Hypersonic @feature (D-112)
+		}
 
 		const Bool iranWon = TheVictoryConditions->hasAchievedVictory( m_iran );
 		const Bool enemyWon = TheVictoryConditions->hasAchievedVictory( m_enemy );
 		const Bool bothLost = TheVictoryConditions->hasBeenDefeated( m_iran ) && TheVictoryConditions->hasBeenDefeated( m_enemy );
 		if( iranWon || enemyWon || bothLost )
 			finish( iranWon ? "Iran" : enemyWon ? "Enemy" : "none (both defeated)" );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-110) strike log. Called by the Iran AI's launch script after a launch at 'target'.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::noteMunitionLaunch( const char *power, const Object *target )
+{
+	if( m_finished || target == nullptr )
+		return;
+	StrikeRecord rec;
+	rec.m_target = target->getID();
+	rec.m_targetName = target->getTemplate()->getName();
+	rec.m_power = power;
+	rec.m_frame = (Int)TheGameLogic->getFrame();
+	rec.m_resolved = FALSE;
+	m_strikes.push_back( rec );
+	const BodyModuleInterface *body = target->getBodyModule();
+	event( "STRIKE LAUNCH %s -> %s id %u hp %.0f/%.0f%s", power, rec.m_targetName.str(), (UnsignedInt)rec.m_target,
+		body ? body->getHealth() : 0.0f, body ? body->getMaxHealth() : 0.0f, m_legacyMunitionPicker ? " (legacy)" : "" );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-110) a launch's target that died within STRIKE_OUTCOME_SECONDS counts as killed, else as
+// survived; at the end of the game the open ones are reported as they stand.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::updateStrikes( Bool atEnd )
+{
+	const Int frame = TheGameLogic ? (Int)TheGameLogic->getFrame() : 0;
+	for( size_t i = 0; i < m_strikes.size(); ++i )
+	{
+		StrikeRecord &rec = m_strikes[i];
+		if( rec.m_resolved )
+			continue;
+		const Object *obj = TheGameLogic->findObjectByID( rec.m_target );
+		const Real after = (Real)( frame - rec.m_frame ) / LOGICFRAMES_PER_SECOND;
+		if( obj == nullptr || obj->isEffectivelyDead() )
+		{
+			event( "STRIKE KILLED %s -> %s id %u after %.1f s", rec.m_power.str(), rec.m_targetName.str(), (UnsignedInt)rec.m_target, after );
+			rec.m_resolved = TRUE;
+		}
+		else if( atEnd || after > STRIKE_OUTCOME_SECONDS )
+		{
+			const BodyModuleInterface *body = obj->getBodyModule();
+			event( "STRIKE SURVIVED %s -> %s id %u after %.1f s hp %.0f/%.0f%s", rec.m_power.str(), rec.m_targetName.str(),
+				(UnsignedInt)rec.m_target, after, body ? body->getHealth() : 0.0f, body ? body->getMaxHealth() : 0.0f,
+				atEnd && after <= STRIKE_OUTCOME_SECONDS ? " (game ended)" : "" );
+			rec.m_resolved = TRUE;
+		}
 	}
 }
 
@@ -1100,6 +1175,76 @@ void HypersonicScenario::writeBattleLine()
 	}
 	fprintf( m_battle, "\n" );
 	fflush( m_battle );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-112) production log, once a game second: new objects per template (counted when first seen,
+// so the starting objects count too), newly completed player upgrades (written at once), and for every finished
+// building with a production queue whether its queue holds anything.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::sampleProduction()
+{
+	if( m_production == nullptr || m_iran == nullptr || m_enemy == nullptr )
+		return;
+	Player *players[2] = { m_iran, m_enemy };
+	const Real minutes = (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		const Player *owner = obj->getControllingPlayer();
+		const Int side = owner == m_iran ? 0 : owner == m_enemy ? 1 : -1;
+		if( side < 0 || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
+			continue;
+		const AsciiString &name = obj->getTemplate()->getName();
+		if( m_seenObjects.find( obj->getID() ) == m_seenObjects.end() )
+		{
+			m_seenObjects[obj->getID()] = TRUE;
+			++m_built[side][name];
+		}
+		if( obj->isKindOf( KINDOF_STRUCTURE ) && !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		{
+			ProductionUpdateInterface *production = obj->getProductionUpdateInterface();
+			if( production )
+			{
+				++m_allSamples[side][name];
+				if( production->getProductionCount() > 0 )
+					++m_busySamples[side][name];
+			}
+		}
+	}
+	for( Int i = 0; i < 2; ++i )
+	{
+		for( UpgradeTemplate *up = TheUpgradeCenter->firstUpgradeTemplate(); up; up = up->friend_getNext() )
+		{
+			if( up->getUpgradeType() != UPGRADE_TYPE_PLAYER || !players[i]->hasUpgradeComplete( up ) )
+				continue;
+			if( m_upgradesDone[i].find( up->getUpgradeName() ) != m_upgradesDone[i].end() )
+				continue;
+			m_upgradesDone[i][up->getUpgradeName()] = TRUE;
+			fprintf( m_production, "%.2f,%s,upgrade,%s,1,\n", minutes, i == 0 ? "iran" : "enemy", up->getUpgradeName().str() );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-112) every 60 game seconds: objects per template so far (cumulative), and per production
+// building template the busy samples / all samples of this minute.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeProduction()
+{
+	if( m_production == nullptr )
+		return;
+	const Real minutes = (Real)TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60.0f;
+	for( Int i = 0; i < 2; ++i )
+	{
+		const char *side = i == 0 ? "iran" : "enemy";
+		for( std::map<AsciiString, Int>::const_iterator it = m_built[i].begin(); it != m_built[i].end(); ++it )
+			fprintf( m_production, "%.1f,%s,built,%s,%d,\n", minutes, side, it->first.str(), it->second );
+		for( std::map<AsciiString, Int>::const_iterator jt = m_allSamples[i].begin(); jt != m_allSamples[i].end(); ++jt )
+			fprintf( m_production, "%.1f,%s,busy,%s,%d,%d\n", minutes, side, jt->first.str(), m_busySamples[i][jt->first], jt->second );
+		m_allSamples[i].clear();
+		m_busySamples[i].clear();
+	}
+	fflush( m_production );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1222,16 +1367,25 @@ void HypersonicScenario::finish( const char *winner )
 	if( m_finished )
 		return;
 	m_finished = TRUE;
+	updateStrikes( TRUE );	// Hypersonic @feature (D-110)
 	if( m_aiBattle )
 	{
 		// Hypersonic @feature (D-071 AI battle harness)
 		if( winner == nullptr || TheGameLogic->getFrame() % BATTLE_LINE_FRAMES != 0 )	// a timeout comes before that frame's logic line
+		{
 			writeBattleLine();
+			writeProduction();	// Hypersonic @feature (D-112)
+		}
 		writeResult( winner ? winner : "none (timeout)" );
 		if( m_battle )
 		{
 			fclose( m_battle );
 			m_battle = nullptr;
+		}
+		if( m_production )
+		{
+			fclose( m_production );
+			m_production = nullptr;
 		}
 		TheWritableGlobalData->m_disableRender = FALSE;
 	}

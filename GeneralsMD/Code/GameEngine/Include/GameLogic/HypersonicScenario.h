@@ -57,6 +57,11 @@ public:
 	Bool isAIBattle() const { return m_aiBattle; }	///< Hypersonic @feature (D-071 AI battle harness) a normal skirmish between two AIs
 	const AsciiString &getMapName() const { return m_mapName; }
 
+	// Hypersonic @feature (D-110) strike log: each AI munition launch at an object and whether that object dies within
+	// STRIKE_OUTCOME_SECONDS (events.txt). MunitionPicker = Legacy runs the D-078 target choice for comparison.
+	Bool isLegacyMunitionPicker() const { return m_legacyMunitionPicker; }
+	void noteMunitionLaunch( const char *power, const Object *target );
+
 private:
 
 	struct Command
@@ -119,6 +124,22 @@ private:
 	void writeResult( const char *winner );
 	void applyLowDetail();
 
+	// Hypersonic @feature (D-110) strike log
+	struct StrikeRecord
+	{
+		ObjectID		m_target;
+		AsciiString	m_targetName;
+		AsciiString	m_power;
+		Int					m_frame;
+		Bool				m_resolved;
+	};
+	void updateStrikes( Bool atEnd );
+
+	// Hypersonic @feature (D-112) production log (production.csv): objects each side got per template, upgrades it
+	// completed, and how busy each kind of production building was (sampled once a game second)
+	void sampleProduction();
+	void writeProduction();
+
 	AsciiString									m_scenarioFile;
 	AsciiString									m_outputDir;
 	AsciiString									m_mapName;
@@ -135,7 +156,16 @@ private:
 	Int													m_lowDetail;				///< LowDetail: -1 not given (AI battle: yes), 0 no, 1 yes
 	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
 	FILE*												m_battle;						///< battle.csv
+	Bool												m_legacyMunitionPicker;	///< Hypersonic @feature (D-110) MunitionPicker = Legacy
+	std::vector<StrikeRecord>		m_strikes;					///< Hypersonic @feature (D-110)
 	UnsignedInt									m_battleStartMs;		///< timeGetTime() at the first logic frame (real time of the game)
+	// Hypersonic @feature (D-112) production log
+	FILE*												m_production;				///< production.csv
+	std::map<ObjectID, Bool>		m_seenObjects;			///< objects already counted in m_built
+	std::map<AsciiString, Int>	m_built[2];					///< objects per template that appeared for Iran / the enemy
+	std::map<AsciiString, Bool>	m_upgradesDone[2];	///< player upgrades already reported
+	std::map<AsciiString, Int>	m_busySamples[2];		///< per production template: samples with a non-empty queue
+	std::map<AsciiString, Int>	m_allSamples[2];		///< per production template: samples (one per building per second)
 
 	std::vector<Command>				m_commands;			///< in file order; timed ones run when their frame comes
 	std::vector<CameraKey>			m_cameraKeys;		///< sorted by frame

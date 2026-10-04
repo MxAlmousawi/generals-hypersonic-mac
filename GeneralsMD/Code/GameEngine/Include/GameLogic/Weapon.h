@@ -522,6 +522,8 @@ public:
 	// the rules fireWeaponTemplate uses for a position shot: a designated target (ZeroScatterMarker) is hit with no
 	// scatter, else a random point in the scatter disc (ScatterRadiusUpgrade, ScatterRadiusUniform). Synced random.
 	void computeStrikeAimPoint(const Object* sourceObj, const Coord3D* pos, Coord3D* aim) const;
+	// Hypersonic @feature (D-110, public for the Iran AI strike targeting) the scatter radius with the source player's upgrades
+	Real getScatterRadiusForSource(const Object* sourceObj) const;
 
 	Bool shouldProjectileCollideWith(
 		const Object* projectileLauncher,
@@ -541,7 +543,6 @@ protected:
 	void processHistoricDamage(const Object* source, const Coord3D* pos) const;
 
 	// Hypersonic @feature strike accuracy: upgraded scatter radius and designated targets
-	Real getScatterRadiusForSource(const Object* sourceObj) const;
 	const Object* findZeroScatterTarget(const Object* sourceObj, const Object* victimObj, const Coord3D* victimPos) const;
 
 private:
