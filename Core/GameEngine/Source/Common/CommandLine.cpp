@@ -779,6 +779,16 @@ Int parseHypersonicScenario(char *args[], int num)
 	}
 	return 1;
 }
+
+// Hypersonic @feature (D-132) -hypersonicScenarioAudio: hear a scenario (sound effects and speech, no music).
+// Must follow -hypersonicScenario, which mutes everything.
+Int parseHypersonicScenarioAudio(char *args[], int)
+{
+	TheWritableGlobalData->m_audioOn = true;
+	TheWritableGlobalData->m_speechOn = true;
+	TheWritableGlobalData->m_soundsOn = true;
+	return 1;
+}
 #endif
 
 //=============================================================================
@@ -1229,6 +1239,7 @@ static CommandLineParam paramsForEngineInit[] =
 #if RTS_ZEROHOUR
 	// Hypersonic @feature (D-049) Run a dev test scenario: -hypersonicScenario <scenario file> <output folder>
 	{ "-hypersonicScenario", parseHypersonicScenario },
+	{ "-hypersonicScenarioAudio", parseHypersonicScenarioAudio },
 #endif
 	{ "-useWaveEditor", parseUseWaveEditor },
 
