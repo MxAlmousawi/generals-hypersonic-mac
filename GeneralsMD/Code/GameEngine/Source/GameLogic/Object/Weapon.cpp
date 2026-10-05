@@ -3743,6 +3743,20 @@ void Weapon::processRequestAssistance( const Object *requestingObject, Object *v
 			worldPos.x = tmp.X;
 			worldPos.y = tmp.Y;
 			worldPos.z = tmp.Z;
+
+			// Hypersonic @bugfix enclosed garrison launch height: a rider enclosed in a structure (e.g. a Drone Operator in
+			// the Dehlavieh bunker) stands at the structure's centre at ground level, so its projectile started on the
+			// terrain and slid up a rising slope until a bump detonated it. Launch from the structure's roof instead.
+			const Object *container = launcher->getContainedBy();
+			if( container->isKindOf( KINDOF_STRUCTURE ) )
+			{
+				Real roof = container->getPosition()->z + container->getGeometryInfo().getMaxHeightAbovePosition();
+				if( roof > worldPos.z )
+				{
+					worldPos.z = roof;
+					worldTransform.Set_Z_Translation( roof );
+				}
+			}
 			return;
 		}
 	}
