@@ -581,6 +581,9 @@ public:
 	// the trailing '\' is included!
   const AsciiString &getPath_UserData() const { return m_userDataDir; }
 
+	// Hypersonic @feature (D-134) after loadMods: the CRC must hash the mod archive's skirmish scripts
+	void recomputeExeCRC() { m_exeCRC = generateExeCRC(); }
+
 private:
 
 	static UnsignedInt generateExeCRC();

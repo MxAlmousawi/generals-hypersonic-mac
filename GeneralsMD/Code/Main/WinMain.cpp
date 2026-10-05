@@ -63,6 +63,7 @@
 #include "Win32Device/GameClient/Win32Mouse.h"
 #include "Win32Device/Common/Win32GameEngine.h"
 #include "Common/version.h"
+#include "Common/WorkingDirectory.h"
 #include "BuildVersion.h"
 #include "GeneratedVersion.h"
 #include "resource.h"
@@ -864,6 +865,23 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		// in release, the file only ever lives in the root dir
 		gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, "Install_Final.bmp", IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
 #endif
+		// Hypersonic @feature (D-134) the mod's green splash sits next to HypersonicZH.exe (separate mod folder) and
+		// wins over the retail one in the game folder, which the mod leaves untouched.
+		{
+			char splashPath[_MAX_PATH];
+			if (rts::WorkingDirectory::getExecutableDirectory(splashPath, ARRAY_SIZE(splashPath))
+				&& strlen(splashPath) + strlen("Install_Final.bmp") < ARRAY_SIZE(splashPath))
+			{
+				strcat(splashPath, "Install_Final.bmp");
+				HBITMAP modSplash = (HBITMAP)LoadImage(hInstance, splashPath, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+				if (modSplash != nullptr)
+				{
+					if (gLoadScreenBitmap != nullptr && gLoadScreenBitmap != modSplash)
+						::DeleteObject(gLoadScreenBitmap);
+					gLoadScreenBitmap = modSplash;
+				}
+			}
+		}
 
 #ifdef RTS_ENABLE_CRASHDUMP
 		// Initialize minidump facilities - requires TheGlobalData so performed after parseCommandLineForStartup

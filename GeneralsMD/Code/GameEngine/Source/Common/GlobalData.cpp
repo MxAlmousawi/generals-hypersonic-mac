@@ -1308,6 +1308,16 @@ UnsignedInt GlobalData::generateExeCRC()
 	{
 		version = TheVersion->getVersionNumber();
 		exeCRC.computeCRC( &version, sizeof(UnsignedInt) );
+
+		// Hypersonic @feature (D-134) the VC6 build fakes the retail exe CRC, so two different Hypersonic engines
+		// would join the same game and desync later: with a mod loaded, mix in the engine commit ("~" = dirty).
+		if (TheGlobalData != nullptr && (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty()))
+		{
+			AsciiString build = TheVersion->getAsciiGitShortHash();
+			build.concat(TheVersion->getAsciiGitCommitCount());
+			if (!build.isEmpty())
+				exeCRC.computeCRC( build.str(), build.getLength() );
+		}
 	}
 	// Add in MP scripts to the EXE CRC, since the game will go out of sync if they change
 	fp = TheFileSystem->openFile("Data\\Scripts\\SkirmishScripts.scb", File::READ | File::BINARY);
@@ -1388,9 +1398,27 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 			leafName = "Command and Conquer Generals Zero Hour Data";
 		}
 
+		// Hypersonic @feature (D-134) own user-data folder (options, saves, replays, maps, crash info), so the mod
+		// never mixes with vanilla Zero Hour. The first start takes over the vanilla Options.ini (resolution,
+		// volumes, player name); vanilla files are only read.
+		AsciiString vanillaOptions = myDocumentsDirectory;
+		vanillaOptions.concat(leafName);
+		if (!vanillaOptions.endsWith("\\"))
+			vanillaOptions.concat('\\');
+		vanillaOptions.concat("Options.ini");
+		leafName = "Generals Hypersonic Data";
+
 		myDocumentsDirectory.concat(leafName);
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');
+
+		AsciiString hypersonicOptions = myDocumentsDirectory;
+		hypersonicOptions.concat("Options.ini");
+		if (GetFileAttributes(hypersonicOptions.str()) == (DWORD)-1)
+		{
+			CreateDirectory(myDocumentsDirectory.str(), nullptr);
+			CopyFile(vanillaOptions.str(), hypersonicOptions.str(), TRUE);
+		}
 	}
 
 	return myDocumentsDirectory;

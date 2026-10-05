@@ -1474,7 +1474,8 @@ void CommandLine::parseCommandLineForStartup()
 	parseCommandLine(paramsForStartup, ARRAY_SIZE(paramsForStartup),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
 
-	if (!rts::WorkingDirectory::hasSetWorkingDirectory())
+	// Hypersonic @feature (D-134) an exe outside the game folder runs in the game folder (separate mod folder)
+	if (!rts::WorkingDirectory::hasSetWorkingDirectory() && !rts::WorkingDirectory::setGameDataWorkingDirectory())
 		rts::WorkingDirectory::setExecutableWorkingDirectory();
 }
 
@@ -1490,4 +1491,19 @@ void CommandLine::parseCommandLineForEngineInit()
 
 	parseCommandLine(paramsForEngineInit, ARRAY_SIZE(paramsForEngineInit),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
+
+#if RTS_ZEROHOUR
+	// Hypersonic @feature (D-134) without -mod, a Hypersonic.big next to the exe is the mod (plain double-click)
+	if (TheGlobalData->m_modBIG.isEmpty() && TheGlobalData->m_modDir.isEmpty())
+	{
+		Char modPath[_MAX_PATH];
+		if (rts::WorkingDirectory::getExecutableDirectory(modPath, ARRAY_SIZE(modPath))
+			&& strlen(modPath) + strlen("Hypersonic.big") < ARRAY_SIZE(modPath))
+		{
+			strcat(modPath, "Hypersonic.big");
+			if (TheLocalFileSystem->doesFileExist(modPath))
+				TheWritableGlobalData->m_modBIG = modPath;
+		}
+	}
+#endif
 }

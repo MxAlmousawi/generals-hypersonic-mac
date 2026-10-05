@@ -479,6 +479,14 @@ void GameEngine::init()
 
 		TheArchiveFileSystem->loadMods();
 
+		// Hypersonic @feature (D-134) the mod archive changes which files exist and which skirmish scripts win over
+		// the loose retail ones: forget earlier existence probes and hash the scripts the game will really use.
+		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
+		{
+			TheFileSystem->clearFileExistenceCache();
+			TheWritableGlobalData->recomputeExeCRC();
+		}
+
 		// doesn't require resets so just create a single instance here.
 		TheGameLODManager = MSGNEW("GameEngineSubsystem") GameLODManager;
 		TheGameLODManager->init();
