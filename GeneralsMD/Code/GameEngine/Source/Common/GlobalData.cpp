@@ -1405,6 +1405,8 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 		vanillaOptions.concat(leafName);
 		if (!vanillaOptions.endsWith("\\"))
 			vanillaOptions.concat('\\');
+		// Hypersonic @feature (D-146) remember the vanilla folder: its custom maps are listed too (read-only)
+		m_vanillaUserDataDir = vanillaOptions;
 		vanillaOptions.concat("Options.ini");
 		leafName = "Generals Hypersonic Data";
 

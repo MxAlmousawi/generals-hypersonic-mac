@@ -584,6 +584,10 @@ public:
 	// Hypersonic @feature (D-134) after loadMods: the CRC must hash the mod archive's skirmish scripts
 	void recomputeExeCRC() { m_exeCRC = generateExeCRC(); }
 
+	// Hypersonic @feature (D-146) vanilla Zero Hour's user-data folder (trailing '\' included; only read, for its
+	// custom maps), empty if the Documents folder is unknown.
+	const AsciiString &getPath_VanillaUserData() const { return m_vanillaUserDataDir; }
+
 private:
 
 	static UnsignedInt generateExeCRC();
@@ -593,6 +597,7 @@ private:
 	// this is private, since we read the info from Windows and cache it for
 	// future use. No one is allowed to change it, ever. (srj)
 	AsciiString m_userDataDir;
+	AsciiString m_vanillaUserDataDir;	// Hypersonic @feature (D-146)
 	AsciiString BuildUserDataPathFromRegistry();
 
 	static GlobalData *m_theOriginal;		///< the original global data instance (no overrides)

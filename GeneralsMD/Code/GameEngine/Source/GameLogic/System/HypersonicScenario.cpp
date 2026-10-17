@@ -882,6 +882,9 @@ Object *HypersonicScenario::placeObject( const AsciiString &tag, const AsciiStri
 	if( obj->isKindOf( KINDOF_STRUCTURE ) )
 	{
 		player->onStructureCreated( nullptr, obj );
+		// Hypersonic @bugfix (D-141) the finished object's power was already counted when it joined the team;
+		// onStructureConstructionComplete counts it again, so take it out once.
+		obj->friend_adjustPowerForPlayer( FALSE );
 		player->onStructureConstructionComplete( nullptr, obj, FALSE );
 	}
 	else
@@ -905,6 +908,7 @@ Object *HypersonicScenario::placeObject( const AsciiString &tag, const AsciiStri
 //   Enter <tag> <container tag>   (garrison / board like a player's right-click)
 //   Button <tag> <command button> <x> <y>   (a unit's button aimed at a position, like the player's click, D-092)
 //   Stop <tag>
+//   Health <tag> <percent of max health>   Energy <player>   (power, money and score to events.txt, D-141)
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::runCommand( const Command &cmd )
 {
@@ -1027,6 +1031,34 @@ void HypersonicScenario::runCommand( const Command &cmd )
 			TheInGameUI->selectDrawable( draw );
 		}
 		event( "select %s: %s", a[1].str(), draw ? "done" : "no such object" );
+	}
+	else if( is( verb, "Health" ) && n >= 3 )
+	{
+		// Hypersonic @feature (D-141) set an object's health to a percentage of its max health (no damage event)
+		Object *obj = findTagged( a[1] );
+		BodyModuleInterface *body = obj ? obj->getBodyModule() : nullptr;
+		if( body == nullptr )
+		{
+			event( "ERROR line %d: Health %s: no such object", cmd.m_line, a[1].str() );
+			return;
+		}
+		Real percent = (Real)atof( a[2].str() );
+		body->internalChangeHealth( percent / 100.0f * body->getMaxHealth() - body->getHealth() );
+		event( "health %s = %.0f / %.0f", a[1].str(), body->getHealth(), body->getMaxHealth() );
+	}
+	else if( is( verb, "Energy" ) && n >= 2 )
+	{
+		// Hypersonic @feature (D-141) the player's power, money and score counters at this moment
+		Player *player = findPlayer( a[1] );
+		if( player == nullptr )
+		{
+			event( "ERROR line %d: Energy: unknown player %s", cmd.m_line, a[1].str() );
+			return;
+		}
+		ScoreKeeper *score = player->getScoreKeeper();
+		event( "energy %s: production %d consumption %d money %u buildings_built %d money_spent %d", a[1].str(),
+			player->getEnergy()->getProduction(), player->getEnergy()->getConsumption(), player->getMoney()->countMoney(),
+			score->getTotalBuildingsBuilt(), score->getTotalMoneySpent() );
 	}
 	else if( is( verb, "Kill" ) && n >= 2 )
 	{
