@@ -1479,6 +1479,8 @@ void CommandLine::parseCommandLineForStartup()
 		rts::WorkingDirectory::setExecutableWorkingDirectory();
 }
 
+static void findDefaultMod(); // Hypersonic @bugfix (D-145)
+
 void CommandLine::parseCommandLineForEngineInit()
 {
 	createGlobalData();
@@ -1492,6 +1494,27 @@ void CommandLine::parseCommandLineForEngineInit()
 	parseCommandLine(paramsForEngineInit, ARRAY_SIZE(paramsForEngineInit),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
 
+	findDefaultMod();
+}
+
+// Hypersonic @bugfix (D-145) see CommandLine.h. The arguments it consumes are marked parsed, so the engine-init
+// pass does not parse -mod a second time; nothing GameData.ini sets is touched here.
+void CommandLine::parseCommandLineForMod()
+{
+	createGlobalData();
+
+	static CommandLineParam paramsForMod[] =
+	{
+		{ "-mod", parseMod },
+	};
+	parseCommandLine(paramsForMod, ARRAY_SIZE(paramsForMod),
+		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
+
+	findDefaultMod();
+}
+
+static void findDefaultMod()
+{
 #if RTS_ZEROHOUR
 	// Hypersonic @feature (D-134) without -mod, a Hypersonic.big next to the exe is the mod (plain double-click)
 	if (TheGlobalData->m_modBIG.isEmpty() && TheGlobalData->m_modDir.isEmpty())

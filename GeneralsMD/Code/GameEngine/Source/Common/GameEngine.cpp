@@ -456,6 +456,16 @@ void GameEngine::init()
 
 
 		DEBUG_ASSERTCRASH(TheWritableGlobalData,("TheWritableGlobalData expected to be created"));
+
+		// Hypersonic @bugfix (D-145) mount the mod archive before GameData is read, otherwise the retail
+		// Data\INI\GameData.ini is used and the mod's (MaxCameraHeight, ...) never is. Only -mod is parsed here;
+		// the other engine-init arguments still come after GameData and override it as before. Without a mod
+		// loadMods does nothing, so retail is unchanged. GameData then goes into xferCRC from the mod file.
+		CommandLine::parseCommandLineForMod();
+		TheArchiveFileSystem->loadMods();
+		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
+			TheFileSystem->clearFileExistenceCache();
+
 		initSubsystem(TheWritableGlobalData, "TheWritableGlobalData", TheWritableGlobalData, &xferCRC, "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
 		TheWritableGlobalData->parseCustomDefinition();
 
@@ -477,15 +487,10 @@ void GameEngine::init()
 		// special-case: parse command-line parameters after loading global data
 		CommandLine::parseCommandLineForEngineInit();
 
-		TheArchiveFileSystem->loadMods();
-
-		// Hypersonic @feature (D-134) the mod archive changes which files exist and which skirmish scripts win over
-		// the loose retail ones: forget earlier existence probes and hash the scripts the game will really use.
+		// Hypersonic @feature (D-134) the mod archive (mounted above, D-145) changes which skirmish scripts win over
+		// the loose retail ones: hash the scripts the game will really use.
 		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
-		{
-			TheFileSystem->clearFileExistenceCache();
 			TheWritableGlobalData->recomputeExeCRC();
-		}
 
 		// doesn't require resets so just create a single instance here.
 		TheGameLODManager = MSGNEW("GameEngineSubsystem") GameLODManager;

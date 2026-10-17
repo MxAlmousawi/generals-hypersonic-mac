@@ -458,6 +458,8 @@ void HypersonicScenario::startGame()
 	eventsPath.format( "%s\\events.txt", m_outputDir.str() );
 	m_events = fopen( eventsPath.str(), "w" );
 	event( "scenario %s", m_scenarioFile.str() );
+	// Hypersonic @feature (D-145) GameData as loaded (the harness itself lifts the zoom limit, so check the INI value)
+	event( "GameData MaxCameraHeight %.1f CameraHeight %.1f", TheGlobalData->m_maxCameraHeight, TheGlobalData->m_cameraHeight );
 
 	if( !parseFile( m_scenarioFile ) )
 	{
