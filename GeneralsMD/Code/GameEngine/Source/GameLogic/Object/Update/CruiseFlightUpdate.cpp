@@ -252,6 +252,21 @@ Real CruiseFlightUpdate::getSpeed() const
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-149) the flight velocity (heading and flight path angle at the cruise speed; the dive's extra
+// speed is left out), so a shot-down drone's falling wreck (OCL INHERIT_VELOCITY) carries on along its path.
+void CruiseFlightUpdate::getFlightVelocity( Coord3D *vel ) const
+{
+	vel->zero();
+	if( m_state != FLIGHT_CLIMB_CRUISE && m_state != FLIGHT_DIVE )
+		return;
+	const Real speed = getSpeed();
+	const Real cp = Cos( m_pitch );
+	vel->x = speed * cp * Cos( m_yaw );
+	vel->y = speed * cp * Sin( m_yaw );
+	vel->z = speed * Sin( m_pitch );
+}
+
+//-------------------------------------------------------------------------------------------------
 // Hypersonic @feature dive speed (D-152): in the dive the speed grows evenly over the first half of the dive distance
 // to DiveSpeedFactor x the cruise speed and stays there to the impact.
 Real CruiseFlightUpdate::getDiveSpeedFactor( Real horizontal ) const

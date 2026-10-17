@@ -263,6 +263,10 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "PlayFXAtTarget",						INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_fxAtTarget) },
 	// Hypersonic @feature (Generals Hypersonic D-148) a fixed size factor for the FireFX and the detonation FX
 	{ "FXScale",									INI::parseReal,											nullptr,							offsetof(WeaponTemplate, m_fxScale) },
+	// Hypersonic @feature (Generals Hypersonic D-158) split warhead: the centre warhead's own weapon (no ring, no spread)
+	{ "ClusterCenterWeapon",			INI::parseAsciiString,									nullptr,							offsetof(WeaponTemplate, m_clusterCenterWeaponName) },
+	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
+	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
 
 };
@@ -361,6 +365,9 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_scaleDetonationFX							= FALSE;
 	m_fxScale												= 1.0f;
 	m_fxAtTarget										= FALSE;
+	m_clusterCenterWeaponName.clear();
+	m_clusterCenterWeapon						= nullptr;
+	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
 	m_leadProfile.m_speedGain				= 0.0f;
@@ -527,6 +534,13 @@ void WeaponTemplate::postProcessLoad()
 	{
 		m_clusterWeapon = TheWeaponStore->findWeaponTemplate(m_clusterWeaponName);
 		DEBUG_ASSERTCRASH(m_clusterWeapon, ("ClusterWeapon %s not found in weapon %s!",m_clusterWeaponName.str(),m_name.str()));
+	}
+	// Hypersonic @feature split warhead centre (D-158)
+	m_clusterCenterWeapon = nullptr;
+	if (m_clusterCenterWeaponName.isNotEmpty() && m_clusterCenterWeaponName.compareNoCase("None") != 0)
+	{
+		m_clusterCenterWeapon = TheWeaponStore->findWeaponTemplate(m_clusterCenterWeaponName);
+		DEBUG_ASSERTCRASH(m_clusterCenterWeapon, ("ClusterCenterWeapon %s not found in weapon %s!",m_clusterCenterWeaponName.str(),m_name.str()));
 	}
 
 }
@@ -984,7 +998,11 @@ Real WeaponTemplate::getDetonationFXScale(const FXList* fx, const WeaponBonus& b
 
 	Real damage = getPrimaryDamage(bonus);
 	if (isClusterWeapon())
+	{
 		damage = m_clusterCount * m_clusterWeapon->getPrimaryDamage(bonus);
+		if (m_clusterCenterWeapon != nullptr)	// D-158: the centre warhead replaces one bomblet
+			damage += m_clusterCenterWeapon->getPrimaryDamage(bonus) - m_clusterWeapon->getPrimaryDamage(bonus);
+	}
 	if (damage <= 0.0f)
 		return 1.0f;
 
@@ -1861,10 +1879,14 @@ void WeaponTemplate::processHistoricDamage(const Object* source, const Coord3D* 
 // launched by the carrier (its weapon bonus conditions, e.g. Improved Warheads, pass on), produced by and crediting
 // 'launcherID' (the silo) when it still exists; each detonates with the warhead weapon where it lands.
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-158) with a 'centerWeapon' the first warhead is that weapon's projectile, aimed exactly at the
+// centre (only its own ScatterRadius, no ring); the other count - 1 form the ring as before.
 static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count, Real radius, UnsignedInt spreadFrames,
-	const Object* carrier, ObjectID launcherID, const Coord3D* center)
+	const Object* carrier, ObjectID launcherID, const Coord3D* center, const WeaponTemplate* centerWeapon)
 {
 	const ThingTemplate* tmpl = warheadWeapon->getProjectileTemplate();
+	if (centerWeapon != nullptr && centerWeapon->getProjectileTemplate() == nullptr)
+		centerWeapon = nullptr;
 	Player* owner = carrier->getControllingPlayer();
 	if (tmpl == nullptr || owner == nullptr || count <= 0)
 		return;
@@ -1879,13 +1901,20 @@ static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count
 	Int order[MAX_WARHEADS];
 	const Real turn = GameLogicRandomValueReal(0.0f, 2.0f * PI);
 	const Int ringCount = count > 1 ? count - 1 : 1;
-	const Real scatter = warheadWeapon->getScatterRadius();
+	const Real ringScatter = warheadWeapon->getScatterRadius();
 	Real dist[MAX_WARHEADS];
 	Int i;
 	for (i = 0; i < count; ++i)
 	{
 		Real r, a;
-		if (i == 0)
+		Real scatter = ringScatter;
+		if (i == 0 && centerWeapon != nullptr)
+		{
+			r = 0.0f;	// D-158: the centre warhead on the aim point
+			a = 0.0f;
+			scatter = centerWeapon->getScatterRadius();
+		}
+		else if (i == 0)
 		{
 			r = radius * GameLogicRandomValueReal(0.0f, 0.08f);
 			a = GameLogicRandomValueReal(0.0f, 2.0f * PI);
@@ -1946,7 +1975,9 @@ static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count
 	const Real MIN_SPEED_FRACTION = 0.75f;
 	for (Int k = 0; k < count; ++k)
 	{
-		Object* warhead = TheThingFactory->newObject(tmpl, owner->getDefaultTeam());
+		const Bool isCenter = (centerWeapon != nullptr && order[k] == 0);	// D-158
+		const WeaponTemplate* weapon = isCenter ? centerWeapon : warheadWeapon;
+		Object* warhead = TheThingFactory->newObject(isCenter ? centerWeapon->getProjectileTemplate() : tmpl, owner->getDefaultTeam());
 		warhead->setProducer(launcher != nullptr ? (const Object*)launcher : carrier);
 		ProjectileUpdateInterface* pui = nullptr;
 		for (BehaviorModule** u = warhead->getBehaviorModules(); *u; ++u)
@@ -1959,7 +1990,7 @@ static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count
 			TheGameLogic->destroyObject(warhead);
 			continue;
 		}
-		pui->projectileLaunchAtObjectOrPosition(nullptr, &points[order[k]], carrier, PRIMARY_WEAPON, 0, warheadWeapon, nullptr);
+		pui->projectileLaunchAtObjectOrPosition(nullptr, &points[order[k]], carrier, PRIMARY_WEAPON, 0, weapon, nullptr);
 		UnsignedInt frames = firstFrames + (UnsignedInt)REAL_TO_INT_FLOOR((Real)k * gap + 0.5f);
 		const UnsignedInt slowest = (UnsignedInt)REAL_TO_INT_FLOOR(dist[order[k]] / (MIN_SPEED_FRACTION * speed)) + 1;
 		if (frames > slowest)
@@ -2016,7 +2047,7 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 		// Hypersonic @feature split warhead (D-062): projectile warheads fly from the bursting carrier to their points
 		if (m_clusterWeapon->getProjectileTemplate() != nullptr && source != nullptr)
 		{
-			launchClusterWarheads(m_clusterWeapon, m_clusterCount, m_clusterRadius, m_clusterDelay, source, bombletSourceID, pos);
+			launchClusterWarheads(m_clusterWeapon, m_clusterCount, m_clusterRadius, m_clusterDelay, source, bombletSourceID, pos, m_clusterCenterWeapon);
 			return;
 		}
 		const Real GOLDEN_ANGLE = 2.39996323f;
@@ -2243,6 +2274,11 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 					if( m_interceptorClass == INTERCEPTOR_SAM && hitChance->isSAMHitLethal() )
 						damageInfo.in.m_amount = HUGE_DAMAGE_AMOUNT;
+				}
+				// Hypersonic @feature (D-147) the weapon's own HitChance (e.g. the Bavar-373's 90%) for targets without one
+				else if( m_hitChance < 1.0f && !(GameLogicRandomValueReal( 0.0f, 1.0f ) < m_hitChance) )
+				{
+					continue;
 				}
 			}
 

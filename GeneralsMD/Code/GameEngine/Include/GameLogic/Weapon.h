@@ -669,6 +669,9 @@ private:
 	Bool m_scaleDetonationFX;												///< (D-060) play ProjectileDetonationFX scaled by this blast's damage
 	Bool m_fxAtTarget;															///< (D-148) FireFX / detonation FX at the target point (a launcher cook-off fired by its facility)
 	Real m_fxScale;																	///< (D-148) fixed size factor of its FireFX and detonation FX (1 = as authored)
+	AsciiString m_clusterCenterWeaponName;						///< (D-158) split warhead: the first (centre) warhead uses this weapon, on the aim point
+	const WeaponTemplate* m_clusterCenterWeapon;			///< post-loaded m_clusterCenterWeaponName
+	Real m_hitChance;																///< (D-147) chance that a hit affects an airborne target without its own HitChanceBehavior (1 = always)
 
 	mutable HistoricWeaponDamageList m_historicDamage;
 	mutable UnsignedInt m_historicDamageTriggerId;

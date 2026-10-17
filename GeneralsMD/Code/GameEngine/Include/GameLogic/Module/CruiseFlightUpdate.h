@@ -145,6 +145,8 @@ public:
 	Bool isInSalvoWindow( UnsignedInt now ) const;	///< preparing, or left its launcher within the salvo window
 	UnsignedInt getLeaveFrame() const { return m_leaveFrame; }
 	const Coord3D *getSalvoTarget() const { return &m_salvoTarget; }
+	/// Hypersonic @feature (D-149) its velocity in the air (dist/frame; zero on its launcher), for wreck objects that inherit it
+	void getFlightVelocity( Coord3D *vel ) const;
 
 	/// Launch at a ground point: picks the impact point (Warhead scatter) and starts the launch preparation.
 	Bool launch( const Coord3D *target );

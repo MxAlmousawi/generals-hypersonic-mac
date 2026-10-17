@@ -55,6 +55,7 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/CruiseFlightUpdate.h"
 #include "GameLogic/Module/DeliverPayloadAIUpdate.h"
 #include "GameLogic/Module/FloatUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -1095,6 +1096,18 @@ protected:
 			if( sourcePhysics && objectPhysics )
 			{
 				objectPhysics->applyForce( sourcePhysics->getVelocity() );
+			}
+			// Hypersonic @feature (D-149) a CruiseFlightUpdate drone has no physics: inherit its flight velocity
+			else if( objectPhysics )
+			{
+				const CruiseFlightUpdate *flight = CruiseFlightUpdate::findFlight( sourceObj );
+				if( flight )
+				{
+					Coord3D vel;
+					flight->getFlightVelocity( &vel );
+					vel.scale( objectPhysics->getMass() );	// applyForce divides by the mass
+					objectPhysics->applyForce( &vel );
+				}
 			}
 		}
 
