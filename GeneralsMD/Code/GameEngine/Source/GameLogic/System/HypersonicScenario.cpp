@@ -249,6 +249,27 @@ void HypersonicScenario::noteAI( const char *format, ... )
 	event( "%s", buffer );
 }
 
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::noteCookOff( const char *munition, const Coord3D *pos, Bool cookedOff )
+{
+	if( m_events == nullptr || m_finished || munition == nullptr || pos == nullptr )
+		return;
+	event( "%s %s at %.0f %.0f height %.0f", cookedOff ? "COOK-OFF" : "no cook-off", munition, pos->x, pos->y,
+		pos->z - ( TheTerrainLogic ? TheTerrainLogic->getGroundHeight( pos->x, pos->y ) : 0.0f ) );
+	if( TheInGameUI )
+	{
+		UnicodeString text;
+		AsciiString ascii;
+		ascii.format( "%s: %s", cookedOff ? "COOK-OFF" : "no cook-off", munition );
+		text.translate( ascii );
+		RGBColor color;
+		color.red = 1.0f;
+		color.green = cookedOff ? 0.35f : 1.0f;
+		color.blue = cookedOff ? 0.2f : 1.0f;
+		TheInGameUI->messageNoFormat( &color, text );
+	}
+}
+
 const char *HypersonicScenario::sideLabel( const Player *player ) const
 {
 	const Int side = sideOf( player );
@@ -1068,6 +1089,31 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		if( obj )
 			obj->kill();
 		event( "kill %s: %s", a[1].str(), obj ? "done" : "no such object" );
+	}
+	// Hypersonic @feature (D-142 test) KillNear <template> <x> <y> [radius]: kill the nearest living object of that
+	// template within radius (default 30, 2D) of a point, e.g. one TEL on its pad or one drone on its launcher
+	else if( is( verb, "KillNear" ) && n >= 4 )
+	{
+		const Real x = (Real)atof( a[2].str() );
+		const Real y = (Real)atof( a[3].str() );
+		const Real radius = n >= 5 ? (Real)atof( a[4].str() ) : 30.0f;
+		Object *best = nullptr;
+		Real bestDist = radius * radius;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->isEffectivelyDead() || obj->getTemplate()->getName() != a[1] )
+				continue;
+			const Real dx = obj->getPosition()->x - x;
+			const Real dy = obj->getPosition()->y - y;
+			if( dx * dx + dy * dy <= bestDist )
+			{
+				best = obj;
+				bestDist = dx * dx + dy * dy;
+			}
+		}
+		if( best )
+			best->kill();
+		event( "killnear %s at %.0f %.0f: %s", a[1].str(), x, y, best ? "done" : "nothing there" );
 	}
 	else if( is( verb, "Power" ) && n >= 3 )
 	{

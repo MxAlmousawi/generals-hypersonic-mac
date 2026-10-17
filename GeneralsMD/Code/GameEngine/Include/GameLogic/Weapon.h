@@ -515,6 +515,9 @@ public:
 	// the blast damage is PrimaryDamage with the shot's bonus (a cluster weapon: ClusterCount x its bomblet's damage).
 	// 1 when the weapon does not opt in or the list has no ReferenceDamage.
 	Real getDetonationFXScale(const FXList* fx, const WeaponBonus& bonus) const;
+	// Hypersonic @feature (Generals Hypersonic D-148) FXScale = <factor>: this weapon's FireFX and detonation FX play at that
+	// size (times the damage scale above), e.g. a cook-off's half-size explosion. Default 1.
+	Real getFXScale() const { return m_fxScale; }
 	/// How far out a launcher with this weapon should look for missiles to intercept (range + reach of the fastest target).
 	Real getLeadInterceptSearchRange(Real attackRange) const;
 
@@ -664,6 +667,8 @@ private:
 	const WeaponTemplate* m_clusterWeapon;						///< post-loaded m_clusterWeaponName
 	Bool m_ignoresCountermeasures;									///< (D-055) its missiles are never diverted by countermeasure flares
 	Bool m_scaleDetonationFX;												///< (D-060) play ProjectileDetonationFX scaled by this blast's damage
+	Bool m_fxAtTarget;															///< (D-148) FireFX / detonation FX at the target point (a launcher cook-off fired by its facility)
+	Real m_fxScale;																	///< (D-148) fixed size factor of its FireFX and detonation FX (1 = as authored)
 
 	mutable HistoricWeaponDamageList m_historicDamage;
 	mutable UnsignedInt m_historicDamageTriggerId;

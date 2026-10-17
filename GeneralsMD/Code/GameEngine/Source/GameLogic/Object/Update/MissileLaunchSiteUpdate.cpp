@@ -541,7 +541,15 @@ void MissileLaunchSiteUpdate::cookOff( const ThingTemplate *munition, const Coor
 	const WeaponTemplate *weapon = m_cookOffWeapons[index];
 	if( weapon == nullptr || TheWeaponStore == nullptr )
 		return;
-	if( GameLogicRandomValueReal( 0.0f, 1.0f ) >= data->m_cookOffChance )
+	const Bool cookedOff = GameLogicRandomValueReal( 0.0f, 1.0f ) < data->m_cookOffChance;
+	// Hypersonic @feature (D-148 test) the harness reports every roll
+	if( TheHypersonicScenario != nullptr )
+	{
+		AsciiString label;
+		label.format( "%s on its launcher", munition->getName().str() );
+		TheHypersonicScenario->noteCookOff( label.str(), pos, cookedOff );
+	}
+	if( !cookedOff )
 		return;
 	TheWeaponStore->handleProjectileDetonation( weapon, getObject(), pos, 0 );
 }

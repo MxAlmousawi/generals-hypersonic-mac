@@ -68,6 +68,10 @@ public:
 	// (comparison runs). noteAI writes an AI line to events.txt; sideLabel names a player as the battle files do.
 	Bool isLegacyIranTeamTarget() const { return m_legacyIranTeamTarget; }
 	void noteAI( const char *format, ... );
+
+	// Hypersonic @feature (D-148 test) every cook-off roll of a munition (D-142: a death module's "<weapon> None" pick, or
+	// a launcher's missile): "COOK-OFF" / "no cook-off" in events.txt and as an on-screen message.
+	void noteCookOff( const char *munition, const Coord3D *pos, Bool cookedOff );
 	const char *sideLabel( const Player *player ) const;
 
 private:

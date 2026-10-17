@@ -259,6 +259,10 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "IgnoresCountermeasures",	INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_ignoresCountermeasures) },
 	// Hypersonic @feature (Generals Hypersonic D-060) the detonation FX scales with the blast's damage
 	{ "ScaleDetonationFX",				INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_scaleDetonationFX) },
+	// Hypersonic @feature (Generals Hypersonic D-148) the FX play at the target point, not at the firing object
+	{ "PlayFXAtTarget",						INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_fxAtTarget) },
+	// Hypersonic @feature (Generals Hypersonic D-148) a fixed size factor for the FireFX and the detonation FX
+	{ "FXScale",									INI::parseReal,											nullptr,							offsetof(WeaponTemplate, m_fxScale) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
 
 };
@@ -355,6 +359,8 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterWeapon									= nullptr;
 	m_ignoresCountermeasures				= FALSE;
 	m_scaleDetonationFX							= FALSE;
+	m_fxScale												= 1.0f;
+	m_fxAtTarget										= FALSE;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
 	m_leadProfile.m_speedGain				= 0.0f;
@@ -1394,7 +1400,8 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		VeterancyLevel v = sourceObj->getVeterancyLevel();
 		const FXList* fx = isProjectileDetonation ? getProjectileDetonateFX(v) : getFireFX(v);
 		// Hypersonic @feature (D-060) a scaled detonation FX: every nugget played below scales by the blast's size
-		FXList::ScaleScope fxScale(isProjectileDetonation ? getDetonationFXScale(fx, bonus) : 1.0f);
+		// Hypersonic @feature (D-148) FXScale sizes the FireFX and the detonation FX alike
+		FXList::ScaleScope fxScale((isProjectileDetonation ? getDetonationFXScale(fx, bonus) : 1.0f) * m_fxScale);
 
 		if ( TheGameLogic->getFrame() < firingWeapon->getSuspendFXFrame() )
 			fx = nullptr;
@@ -1409,6 +1416,10 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			)
 		{
 			handled = TRUE;		// then let's just pretend like we did the fx by returning true
+		}
+		else if (m_fxAtTarget)
+		{
+			handled = FALSE;	// Hypersonic @feature (D-148) played below at the target point, not by the source's drawable
 		}
 		else
 		{
@@ -1427,8 +1438,9 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		{
 			// bah. just play it at the drawable's pos.
 			//DEBUG_LOG(("*** WeaponFireFX not fully handled by the client"));
-			const Coord3D* where = isContactWeapon() ? &targetPos : sourceObj->getDrawable()->getPosition();
-			FXList::doFXPos(fx, where, sourceObj->getDrawable()->getTransformMatrix(), getWeaponSpeed(), &targetPos, getPrimaryDamageRadius(bonus));
+			const Coord3D* where = (isContactWeapon() || m_fxAtTarget) ? &targetPos : sourceObj->getDrawable()->getPosition();
+			const Matrix3D* mtx = m_fxAtTarget ? nullptr : sourceObj->getDrawable()->getTransformMatrix();	// D-148
+			FXList::doFXPos(fx, where, mtx, getWeaponSpeed(), &targetPos, getPrimaryDamageRadius(bonus));
 		}
 	}
 
@@ -2392,7 +2404,7 @@ void WeaponStore::update()
 			if (ddi->m_playDetonationFX)
 			{
 				const FXList* fx = ddi->m_delayedWeapon->getProjectileDetonateFX(LEVEL_REGULAR);
-				FXList::ScaleScope fxScale(ddi->m_delayedWeapon->getDetonationFXScale(fx, ddi->m_bonus));	// D-060
+				FXList::ScaleScope fxScale(ddi->m_delayedWeapon->getDetonationFXScale(fx, ddi->m_bonus) * ddi->m_delayedWeapon->getFXScale());	// D-060, D-148
 				FXList::doFXPos(fx, &ddi->m_delayDamagePos);
 			}
 			ddi->m_delayedWeapon->dealDamageInternal(ddi->m_delaySourceID, ddi->m_delayIntendedVictimID, &ddi->m_delayDamagePos, ddi->m_bonus, isProjectileDetonation);
