@@ -35,6 +35,14 @@
 //         launches from MunitionLaunchPower. LaunchGap is the facility-wide minimum time between two launches of
 //         this module. Everything inside is lost with the facility; launchers outside are killed with it.
 //         ComputerRestockReserve lets a computer player buy missiles here while it keeps that much money.
+//
+//         Hypersonic @feature cook-off (D-142): Munition = <stored> <launcher> [<cook-off weapon>]. A missile lost on its
+//         launcher (TEL or silo gate killed while it still carries the missile, also when the facility dies and takes
+//         it along) detonates the cook-off weapon at the launcher with CookOffChance (one logic-random roll per missile).
+//         Missiles inside the facility, or a launcher removed silently (sold), never cook off.
+//         Hypersonic @feature target reveal (D-143): every missile that leaves a launcher creates TargetRevealObject
+//         (an invisible vision object) at its aim point for the facility's player; the missile ends it
+//         TargetRevealLinger after it lands or is shot down (MissileAIUpdate::setTargetReveal).
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
@@ -63,6 +71,10 @@ public:
 	Int													m_capacity;						///< missiles in the magazine (loaded sites not counted)
 	std::vector<AsciiString>		m_munitionNames;			///< stored object types (Munition, first token)
 	std::vector<AsciiString>		m_launcherNames;			///< the launcher object for each munition (second token)
+	std::vector<AsciiString>		m_cookOffWeaponNames;	///< Hypersonic @feature D-142: optional third token (empty: none)
+	Real												m_cookOffChance;			///< Hypersonic @feature D-142: chance a lost missile detonates (0..1)
+	AsciiString									m_targetRevealName;		///< Hypersonic @feature D-143: vision object at the aim point (empty: none)
+	UnsignedInt									m_targetRevealLingerFrames;	///< Hypersonic @feature D-143: it stays this long after the missile
 	Int													m_siteCount;					///< launch sites (TEL bays, silo gates)
 	AsciiString									m_exitBone;						///< bone prefix, numbered 01..: TEL door / silo gate
 	AsciiString									m_padBone;						///< bone prefix of the TEL pads; empty for silo gates
@@ -160,10 +172,14 @@ private:
 	void placeLauncher( Object *launcher, Int site, Real fraction ) const;
 	void restockForComputer();
 	void killOutsideLaunchers( Bool silently );
+	Real getLauncherFraction( const Site &site ) const;	///< where placeLauncher puts it this phase (exit 0 .. pad 1)
+	void cookOff( const ThingTemplate *munition, const Coord3D *pos );	///< Hypersonic @feature D-142
+	void startTargetReveal( ObjectID projectileID, const Coord3D *aim );	///< Hypersonic @feature D-143
 	void xferState( Xfer *xfer );
 
 	std::vector<const ThingTemplate*>	m_munitions;	///< resolved m_munitionNames
 	std::vector<const ThingTemplate*>	m_launchers;	///< resolved m_launcherNames, same order
+	std::vector<const WeaponTemplate*>	m_cookOffWeapons;	///< Hypersonic @feature D-142: resolved m_cookOffWeaponNames, same order
 	std::vector<const ThingTemplate*>	m_magazine;		///< stored missiles, oldest purchase first
 	std::vector<Site>									m_sites;
 	UnsignedInt												m_nextLaunchFrame;	///< the facility-wide launch gap ends here

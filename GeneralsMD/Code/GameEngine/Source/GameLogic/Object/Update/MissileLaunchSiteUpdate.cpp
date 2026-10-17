@@ -32,6 +32,7 @@
 #include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/MissileAIUpdate.h"
 #include "GameLogic/Module/MissileLaunchSiteUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Object.h"
@@ -61,18 +62,22 @@ MissileLaunchSiteUpdateModuleData::MissileLaunchSiteUpdateModuleData()
 	m_regenerateFrames = 0;
 	m_launchGapFrames = 0;
 	m_computerRestockReserve = -1;
+	m_cookOffChance = 0.0f;
+	m_targetRevealLingerFrames = 0;
 }
 
 //-------------------------------------------------------------------------------------------------
-// Munition = <stored object> <launcher object>
+// Munition = <stored object> <launcher object> [<cook-off weapon>]	(Hypersonic @feature D-142: the third token)
 //-------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdateModuleData::parseMunition( INI *ini, void *instance, void * /*store*/, const void * /*userData*/ )
 {
 	MissileLaunchSiteUpdateModuleData *self = (MissileLaunchSiteUpdateModuleData *)instance;
 	const char *munition = ini->getNextToken();
 	const char *launcher = ini->getNextToken();
+	const char *cookOff = ini->getNextTokenOrNull();
 	self->m_munitionNames.push_back( AsciiString( munition ) );
 	self->m_launcherNames.push_back( AsciiString( launcher ) );
+	self->m_cookOffWeaponNames.push_back( AsciiString( cookOff != nullptr ? cookOff : "" ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -99,6 +104,9 @@ void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "RegenerateTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_regenerateFrames ) },
 		{ "LaunchGap",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchGapFrames ) },
 		{ "ComputerRestockReserve",	INI::parseInt,									nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_computerRestockReserve ) },
+		{ "CookOffChance",					INI::parsePercentToReal,				nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_cookOffChance ) },					// Hypersonic @feature D-142
+		{ "TargetRevealObject",			INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealName ) },				// Hypersonic @feature D-143
+		{ "TargetRevealLinger",			INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealLingerFrames ) },	// Hypersonic @feature D-143
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -120,6 +128,9 @@ MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData
 		{
 			m_munitions.push_back( munition );
 			m_launchers.push_back( launcher );
+			// Hypersonic @feature D-142: the cook-off weapon (none: a lost missile never explodes)
+			const AsciiString &cookOffName = data->m_cookOffWeaponNames[i];
+			m_cookOffWeapons.push_back( cookOffName.isNotEmpty() ? TheWeaponStore->findWeaponTemplate( cookOffName ) : nullptr );
 		}
 	}
 
@@ -477,10 +488,75 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 	ObjectID projectile = INVALID_ID;
 	weapon->fireWeapon( launcher, &aim, &projectile );
 	if( projectile != INVALID_ID )
+	{
 		site.m_munition = nullptr;	// it is on its way
+		startTargetReveal( projectile, &aim );	// Hypersonic @feature D-143
+	}
 
 	// the launcher shows its missile gone (projectile bone feedback)
 	launcher->adjustModelConditionForWeaponStatus();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature missile target reveal (Generals Hypersonic D-143): a vision object for the facility's player at
+// the missile's aim point (before scatter; radius and stealth rules are the object's INI). The missile ends it
+// TargetRevealLinger after it is gone (MissileAIUpdate::endTargetReveal); the object's own DeletionUpdate lifetime is
+// only a safety limit.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::startTargetReveal( ObjectID projectileID, const Coord3D *aim )
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	if( data->m_targetRevealName.isEmpty() || aim == nullptr )
+		return;
+	const ThingTemplate *tmpl = TheThingFactory->findTemplate( data->m_targetRevealName );
+	Player *player = getObject()->getControllingPlayer();
+	Object *projectile = TheGameLogic->findObjectByID( projectileID );
+	if( tmpl == nullptr || player == nullptr || projectile == nullptr )
+		return;
+	const AIUpdateInterface *ai = projectile->getAI();
+	MissileAIUpdate *missileAI = ai != nullptr ? const_cast<MissileAIUpdate *>( ai->getMissileAIUpdate() ) : nullptr;
+	if( missileAI == nullptr )
+		return;	// nothing would end it
+
+	Object *reveal = TheThingFactory->newObject( tmpl, player->getDefaultTeam() );
+	if( reveal == nullptr )
+		return;
+	Coord3D pos = *aim;
+	pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+	reveal->setPosition( &pos );
+	missileAI->setTargetReveal( reveal->getID(), data->m_targetRevealLingerFrames );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature cook-off (Generals Hypersonic D-142): a missile lost on its launcher rolls once (synced logic
+// random stream) and on success its cook-off weapon goes off at 'pos' like a projectile detonation (damage + the
+// weapon's detonation FX), from the facility, so it hurts everyone in range including the facility (SELF).
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::cookOff( const ThingTemplate *munition, const Coord3D *pos )
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Int index = findMunitionIndex( munition );
+	if( index < 0 || pos == nullptr || data->m_cookOffChance <= 0.0f )
+		return;
+	const WeaponTemplate *weapon = m_cookOffWeapons[index];
+	if( weapon == nullptr || TheWeaponStore == nullptr )
+		return;
+	if( GameLogicRandomValueReal( 0.0f, 1.0f ) >= data->m_cookOffChance )
+		return;
+	TheWeaponStore->handleProjectileDetonation( weapon, getObject(), pos, 0 );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Where the launcher stands during its current phase, between the exit (0) and the pad (1).
+//-------------------------------------------------------------------------------------------------
+Real MissileLaunchSiteUpdate::getLauncherFraction( const Site &site ) const
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	if( site.m_phase == PHASE_EXIT )
+		return data->m_exitFrames > 0 ? 1.0f - (Real)site.m_framesLeft / (Real)data->m_exitFrames : 1.0f;
+	if( site.m_phase == PHASE_RETURN )
+		return data->m_returnFrames > 0 ? (Real)site.m_framesLeft / (Real)data->m_returnFrames : 0.0f;
+	return 1.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -492,22 +568,41 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 	if( launcher == nullptr || launcher->isEffectivelyDead() )
 	{
 		// destroyed outside: the launcher and any missile it carried are lost; a replacement comes later
+		// Hypersonic @feature D-142: a missile still on it may cook off where the launcher stood (a launcher already
+		// deleted stood where placeLauncher put it last frame: the frame count has not moved since)
+		const ThingTemplate *lost = site.m_munition;
+		Coord3D lostPos;
+		if( launcher != nullptr )
+			lostPos = *launcher->getPosition();
+		else
+		{
+			Coord3D exitPos, padPos;
+			getSitePositions( index, &exitPos, &padPos, nullptr );
+			Real fraction = getLauncherFraction( site );
+			lostPos.x = exitPos.x + (padPos.x - exitPos.x) * fraction;
+			lostPos.y = exitPos.y + (padPos.y - exitPos.y) * fraction;
+			lostPos.z = TheTerrainLogic->getGroundHeight( lostPos.x, lostPos.y );
+		}
 		site.m_state = SITE_REGENERATING;
 		site.m_munition = nullptr;
 		site.m_launcherID = INVALID_ID;
 		site.m_targetID = INVALID_ID;
 		site.m_framesLeft = data->m_regenerateFrames;
+		cookOff( lost, &lostPos );	// last: the blast may kill the facility, which resets the sites
 		return;
 	}
 	// taken over (hijacked, crew sniped) or disabled (EMP): it never fires for anyone; lost like a killed one
 	if( launcher->getControllingPlayer() != getObject()->getControllingPlayer() || launcher->isDisabled() )
 	{
+		const ThingTemplate *lost = site.m_munition;	// Hypersonic @feature D-142
+		Coord3D lostPos = *launcher->getPosition();
 		launcher->kill();
 		site.m_state = SITE_REGENERATING;
 		site.m_munition = nullptr;
 		site.m_launcherID = INVALID_ID;
 		site.m_targetID = INVALID_ID;
 		site.m_framesLeft = data->m_regenerateFrames;
+		cookOff( lost, &lostPos );
 		return;
 	}
 	// the facility drives it: an order from anywhere else (a script moving the whole default team) is dropped
@@ -519,12 +614,7 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 		--site.m_framesLeft;
 
 	// where the launcher stands during this phase
-	Real fraction = 1.0f;
-	if( site.m_phase == PHASE_EXIT )
-		fraction = data->m_exitFrames > 0 ? 1.0f - (Real)site.m_framesLeft / (Real)data->m_exitFrames : 1.0f;
-	else if( site.m_phase == PHASE_RETURN )
-		fraction = data->m_returnFrames > 0 ? (Real)site.m_framesLeft / (Real)data->m_returnFrames : 0.0f;
-	placeLauncher( launcher, index, fraction );
+	placeLauncher( launcher, index, getLauncherFraction( site ) );
 
 	if( site.m_framesLeft > 0 )
 		return;
@@ -759,6 +849,10 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 //-------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdate::killOutsideLaunchers( Bool silently )
 {
+	// Hypersonic @feature D-142: the missiles still on launchers that die here (not silently) may cook off; the
+	// sites are cleared first and the blasts follow, so a chain reaction never sees a half-cleared site
+	std::vector<const ThingTemplate*> lost;
+	std::vector<Coord3D> lostPos;
 	for( std::vector<Site>::iterator it = m_sites.begin(); it != m_sites.end(); ++it )
 	{
 		if( it->m_launcherID == INVALID_ID )
@@ -771,11 +865,18 @@ void MissileLaunchSiteUpdate::killOutsideLaunchers( Bool silently )
 			else
 				launcher->kill();
 		}
+		if( !silently && launcher != nullptr && it->m_munition != nullptr )
+		{
+			lost.push_back( it->m_munition );
+			lostPos.push_back( *launcher->getPosition() );
+		}
 		it->m_launcherID = INVALID_ID;
 		it->m_munition = nullptr;
 		it->m_state = SITE_EMPTY;
 	}
 	m_magazine.clear();
+	for( size_t i = 0; i < lost.size(); ++i )
+		cookOff( lost[i], &lostPos[i] );
 }
 
 //-------------------------------------------------------------------------------------------------

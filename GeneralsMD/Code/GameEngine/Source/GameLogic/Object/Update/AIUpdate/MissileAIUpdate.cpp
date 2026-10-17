@@ -41,6 +41,7 @@
 #include "GameLogic/Module/MissileAIUpdate.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
@@ -196,6 +197,8 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_climbHeight = 0.0f;
 	m_pitchRadius = 0.0f;
 	m_pitchLength = 0.0f;
+	m_targetRevealID = INVALID_ID;
+	m_targetRevealLinger = 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -215,6 +218,28 @@ void MissileAIUpdate::onDelete()
 	//
 	m_exhaustID = INVALID_PARTICLE_SYSTEM_ID;
 	stopBallisticDiveSound();	// Hypersonic @feature (D-063): shot down or removed
+	endTargetReveal();	// Hypersonic @feature (D-143): every end of the missile runs through here
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature missile target reveal (Generals Hypersonic D-143): the missile is gone (detonated, shot down or
+// removed), so the reveal object at its aim point ends 'm_targetRevealLinger' frames from now. Its own DeletionUpdate
+// carries the timer (and a safety lifetime if the missile is never deleted normally); logic side, so it stays in sync.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::endTargetReveal()
+{
+	if( m_targetRevealID == INVALID_ID )
+		return;
+	Object *reveal = TheGameLogic->findObjectByID( m_targetRevealID );
+	m_targetRevealID = INVALID_ID;
+	if( reveal == nullptr || reveal->isDestroyed() )
+		return;
+	static const NameKeyType key_DeletionUpdate = NAMEKEY( "DeletionUpdate" );
+	DeletionUpdate *deletion = (DeletionUpdate *)reveal->findUpdateModule( key_DeletionUpdate );
+	if( deletion != nullptr && m_targetRevealLinger > 0 )
+		deletion->setLifetimeRange( m_targetRevealLinger, m_targetRevealLinger );
+	else
+		TheGameLogic->destroyObject( reveal );
 }
 
 
@@ -482,6 +507,11 @@ void MissileAIUpdate::detonateAt(const Coord3D *pos)
 {
 	Object* obj = getObject();
 	stopBallisticDiveSound();	// Hypersonic @feature (D-063): the dive sound ends at the detonation
+
+	// Hypersonic @bugfix cook-off (D-142): mark the missile spent BEFORE its blast is dealt. It stays alive in KILL_SELF
+	// for a few frames; a neighbour's blast killing it then must not count as a shot-down death (INI death modules
+	// exempt KILLING_SELF). Stock set this status only at the end of this function.
+	obj->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MISSILE_KILLING_SELF ) );
 
 	if (m_detonationWeaponTmpl)
 	{
@@ -1740,12 +1770,13 @@ void MissileAIUpdate::crc( Xfer *xfer )
 	* 7: Hypersonic @feature m_isLeadIntercept (SAM lead pursuit, D-038)
 	* 8: Hypersonic @feature ballistic arc (D-042)
 	* 9: Hypersonic @feature vertical launch (D-051)
-	* 10: Hypersonic @feature smooth dive (D-090) */
+	* 10: Hypersonic @feature smooth dive (D-090)
+	* 11: Hypersonic @feature missile target reveal (D-143) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 10;
+  const XferVersion currentVersion = 11;
   XferVersion version = currentVersion;
 	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
 	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
@@ -1848,6 +1879,12 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 
 	if( version >= 10 )
 		xfer->xferReal( &m_diveCurveStart );
+
+	if( version >= 11 )
+	{
+		xfer->xferObjectID( &m_targetRevealID );
+		xfer->xferUnsignedInt( &m_targetRevealLinger );
+	}
 
 }
 

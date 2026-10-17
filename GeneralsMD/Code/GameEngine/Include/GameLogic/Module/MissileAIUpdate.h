@@ -162,6 +162,9 @@ public:
 	// true motion (the step it flies in the coming frame, per frame) for the SAM lead solver and the proximity fuse.
 	void getBallisticVelocity( Coord3D *vel ) const;
 	const Coord3D *getOriginalTargetPos() const { return &m_originalTargetPos; }	///< Hypersonic @feature (D-110) where it was fired (scatter applied)
+	// Hypersonic @feature missile target reveal (Generals Hypersonic D-143): the launch system's reveal object at the aim
+	// point; when this missile is gone (landed, shot down or removed) the reveal object lives 'lingerFrames' longer.
+	void setTargetReveal( ObjectID revealID, UnsignedInt lingerFrames ) { m_targetRevealID = revealID; m_targetRevealLinger = lingerFrames; }
 
 
 protected:
@@ -204,6 +207,10 @@ private:
 	Real									m_pitchRadius;						///< pitch-over: radius of its circle (in the arc's vertical plane)
 	Real									m_pitchLength;						///< pitch-over: length along the circle (0 = none)
 	AudioEventRTS					m_diveSound;							///< Hypersonic @feature (D-063) client audio only, not saved (restarted while diving)
+	ObjectID							m_targetRevealID;					///< Hypersonic @feature (D-143) reveal object at the aim point (INVALID_ID: none)
+	UnsignedInt						m_targetRevealLinger;			///< Hypersonic @feature (D-143) frames it stays after this missile is gone
+
+	void endTargetReveal();												///< Hypersonic @feature (D-143)
 
 	void doPrelaunchState();
 	void doLaunchState();

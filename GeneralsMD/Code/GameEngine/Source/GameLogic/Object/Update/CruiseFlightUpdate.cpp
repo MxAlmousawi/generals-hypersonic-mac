@@ -511,6 +511,9 @@ void CruiseFlightUpdate::detonate( const Coord3D *pos )
 
 	setFlightTransform( pos );
 	stopEngineSound();
+	// Hypersonic @bugfix cook-off (D-142): spent before its blast is dealt, so a chain reaction that kills it inside
+	// the blast (before the silent removal below) is not a shot-down death (INI death modules exempt KILLING_SELF)
+	obj->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MISSILE_KILLING_SELF ) );
 	if( data->m_warhead != nullptr && TheWeaponStore != nullptr )
 		TheWeaponStore->handleProjectileDetonation( data->m_warhead, obj, pos, 0 );
 
