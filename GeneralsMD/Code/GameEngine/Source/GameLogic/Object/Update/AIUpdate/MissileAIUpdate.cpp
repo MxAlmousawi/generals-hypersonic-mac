@@ -717,6 +717,7 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 					if( u > 1.0f )
 						u = 1.0f;
 					curLoco->setPreferredHeight( curLoco->getPreferredHeight() * u * (2.0f - u) );
+					keepDiveSoundPlaying();	// Hypersonic @feature (D-161): the drone's engine spins up in its dive
 				}
 				else
 					curLoco->setUsePreciseZPos( true );
@@ -1189,25 +1190,37 @@ void MissileAIUpdate::updateBallisticDive()
 	// Hypersonic @feature dive sound (D-063): each diving missile carries its own BallisticDiveSound, attached to it, and
 	// its flight loop (the drawable's ambient sound) falls silent. A sound culled because the listener was too far is
 	// started again every half second while the dive lasts. Client audio only: nothing in the logic reads it.
-	if (diving && TheAudio != nullptr && d->m_ballisticDiveSound.getEventName().isNotEmpty())
-	{
-		Drawable* ambientDraw = obj->getDrawable();
-		if (ambientDraw != nullptr && ambientDraw->getAmbientSoundEnabled())
-			ambientDraw->enableAmbientSound(FALSE);
-		const Bool started = m_diveSound.getEventName().isNotEmpty();
-		if (!started || (TheGameLogic->getFrame() % (LOGICFRAMES_PER_SECOND / 2) == 0 && !m_diveSound.isCurrentlyPlaying()))
-		{
-			m_diveSound = d->m_ballisticDiveSound;
-			m_diveSound.setObjectID(obj->getID());
-			m_diveSound.setPlayingHandle(TheAudio->addAudioEvent(&m_diveSound));
-		}
-	}
+	if (diving)
+		keepDiveSoundPlaying();
 
 	if (diving && d->m_ballisticDiveFX != nullptr)
 	{
 		const UnsignedInt interval = max((UnsignedInt)1, d->m_ballisticDiveFXInterval);
 		if (TheGameLogic->getFrame() % interval == 0)
 			FXList::doFXObj(d->m_ballisticDiveFX, obj);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature dive sound (D-063; D-161 also for a DiveCurve dive): start this missile's own BallisticDiveSound
+// (its drawable's ambient sound falls silent) or start it again if it was culled. Owned by the missile, so
+// stopBallisticDiveSound() kills it at once at the detonation or when the missile is shot down / removed.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::keepDiveSoundPlaying()
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	if (TheAudio == nullptr || d->m_ballisticDiveSound.getEventName().isEmpty())
+		return;
+	Object* obj = getObject();
+	Drawable* ambientDraw = obj->getDrawable();
+	if (ambientDraw != nullptr && ambientDraw->getAmbientSoundEnabled())
+		ambientDraw->enableAmbientSound(FALSE);
+	const Bool started = m_diveSound.getEventName().isNotEmpty();
+	if (!started || (TheGameLogic->getFrame() % (LOGICFRAMES_PER_SECOND / 2) == 0 && !m_diveSound.isCurrentlyPlaying()))
+	{
+		m_diveSound = d->m_ballisticDiveSound;
+		m_diveSound.setObjectID(obj->getID());
+		m_diveSound.setPlayingHandle(TheAudio->addAudioEvent(&m_diveSound));
 	}
 }
 

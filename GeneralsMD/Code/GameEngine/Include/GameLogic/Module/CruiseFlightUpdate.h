@@ -52,7 +52,8 @@
 //                         same draw) at least SalvoSpacing (at most the scatter radius) from the others' if it can.
 //
 //         EngineSound loops on the drone while it is in the air (client audio, restarted every second while it is
-//         not playing, e.g. culled by distance at launch).
+//         not playing, e.g. culled by distance at launch). Hypersonic @feature dive sound (D-161): DiveSound, if set,
+//         replaces it from the start of the dive to the impact (the engine spinning up: a rising-pitch sample).
 //
 //         Pitch and heading change at most PitchRate / TurnRate (the dive tightens this near the end so it always
 //         arrives). At the impact point (or where it hits the ground first) the Warhead detonates like a projectile
@@ -107,6 +108,7 @@ public:
 	const FXList*						m_boostFX;					///< at booster ignition (launch sound, backblast)
 	const ObjectCreationList*	m_boosterOCL;			///< at burn-out: the spent booster drops away
 	AudioEventRTS						m_engineSound;			///< loops while the drone is in the air
+	AudioEventRTS						m_diveSound;				///< Hypersonic @feature (D-161): replaces m_engineSound in the dive
 };
 
 //-------------------------------------------------------------------------------------------------

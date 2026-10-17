@@ -145,6 +145,7 @@ void CruiseFlightUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "BoostFX",						INI::parseFXList,								nullptr, offsetof( CruiseFlightUpdateModuleData, m_boostFX ) },
 		{ "BoosterOCL",					INI::parseObjectCreationList,		nullptr, offsetof( CruiseFlightUpdateModuleData, m_boosterOCL ) },
 		{ "EngineSound",				INI::parseAudioEventRTS,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_engineSound ) },
+		{ "DiveSound",					INI::parseAudioEventRTS,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveSound ) },	// Hypersonic @feature (D-161)
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -203,11 +204,18 @@ void CruiseFlightUpdate::onDelete()
 void CruiseFlightUpdate::startEngineSound()
 {
 	const CruiseFlightUpdateModuleData *data = getCruiseFlightUpdateModuleData();
-	if( TheAudio == nullptr || data->m_engineSound.getEventName().isEmpty() )
+	// Hypersonic @feature dive sound (D-161): in the dive the DiveSound (if set) takes over from the engine loop
+	const AudioEventRTS &wanted = ( m_state == FLIGHT_DIVE && data->m_diveSound.getEventName().isNotEmpty() )
+		? data->m_diveSound : data->m_engineSound;
+	if( TheAudio == nullptr || wanted.getEventName().isEmpty() )
 		return;
-	if( m_engineLoop.getEventName().isNotEmpty() && m_engineLoop.isCurrentlyPlaying() )
-		return;
-	m_engineLoop = data->m_engineSound;
+	if( m_engineLoop.getEventName().isNotEmpty() )
+	{
+		if( m_engineLoop.getEventName() == wanted.getEventName() && m_engineLoop.isCurrentlyPlaying() )
+			return;
+		TheAudio->killAudioEventImmediately( m_engineLoop.getPlayingHandle() );
+	}
+	m_engineLoop = wanted;
 	m_engineLoop.setObjectID( getObject()->getID() );
 	m_engineLoop.setPlayingHandle( TheAudio->addAudioEvent( &m_engineLoop ) );
 }
@@ -615,7 +623,10 @@ void CruiseFlightUpdate::fly()
 
 	// Hypersonic @feature (D-152): where the dive began (the dive speed and the dive curve are measured from there)
 	if( m_state == FLIGHT_DIVE && m_diveStartDist <= 0.0f )
+	{
 		m_diveStartDist = horizontal > 1.0f ? horizontal : 1.0f;
+		startEngineSound();	// Hypersonic @feature dive sound (D-161): the DiveSound takes over now
+	}
 
 	Real wantedPitch;
 	Real pitchRate = data->m_pitchRate;

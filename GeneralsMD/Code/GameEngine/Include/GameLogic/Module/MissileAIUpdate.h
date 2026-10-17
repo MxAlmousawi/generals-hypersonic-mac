@@ -228,6 +228,7 @@ private:
 	Real advanceBallisticArc(Real progress, Real dist) const;
 	void getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const;
 	void updateBallisticDive();										///< Hypersonic @feature realistic flight (D-060)
+	void keepDiveSoundPlaying();										///< Hypersonic @feature dive sound (D-063, D-161)
 	void stopBallisticDiveSound();										///< Hypersonic @feature dive sound (D-063)
 	Real structureClimbHeight();								///< Hypersonic @feature climb over buildings (D-092)
 	Real nextBallisticSpeed(Real speed) const;
