@@ -57,6 +57,16 @@ static const UnsignedInt MAX_FLIGHT_MARGIN_FRAMES = LOGICFRAMES_PER_SECOND * 30;
 // Hypersonic @feature smooth dive (D-090): the early (lead-in) dive start only once the drone is no longer climbing
 // (a target close to the launcher keeps the old start: the impact point DiveAngle below the horizon)
 static const Real DIVE_LEAD_MAX_CLIMB = PI / 36.0f;	// 5 degrees
+// Hypersonic @feature curved dive (D-152): the drone aims at its point on the dive curve this many frames of flight ahead
+static const Real DIVE_CURVE_HOLD_FRAMES = 10.0f;
+// ... and in the last frames straight at the impact point (where the curve and the line of sight agree)
+static const Real DIVE_CURVE_FINAL_FRAMES = 3.0f;
+// Hypersonic @feature salvos (D-152): a drone that left its launcher this long ago no longer counts for a new salvo member
+static const UnsignedInt SALVO_WINDOW_FRAMES = LOGICFRAMES_PER_SECOND * 3;
+// ... impact point draws tried for the wanted spacing (the farthest one is kept when none reaches it)
+static const Int SALVO_AIM_TRIES = 8;
+// ... at most this many earlier members are compared
+enum { SALVO_MAX_MEMBERS = 16 };
 
 //-------------------------------------------------------------------------------------------------
 static Real clampReal( Real v, Real lo, Real hi )
@@ -89,6 +99,13 @@ CruiseFlightUpdateModuleData::CruiseFlightUpdateModuleData()
 	m_pitchRate = PI / 6.0f / LOGICFRAMES_PER_SECOND;	// 30 degrees per second
 	m_turnRate = PI / 4.0f / LOGICFRAMES_PER_SECOND;	// 45 degrees per second
 	m_diveEaseFrames = 0;
+	m_diveCurveAngle = 0.0f;
+	m_diveSpeedFactor = 1.0f;
+	m_turnEaseFrames = 0;
+	m_maxBankAngle = 0.0f;
+	m_salvoGapFrames = 0;
+	m_salvoRadius = 150.0f;
+	m_salvoSpacing = 0.0f;
 	m_prepareFrames = 0;
 	m_warhead = nullptr;
 	m_boostFrames = 0;
@@ -115,6 +132,13 @@ void CruiseFlightUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "PitchRate",					INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_pitchRate ) },
 		{ "TurnRate",						INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_turnRate ) },
 		{ "DiveEaseTime",				INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveEaseFrames ) },	// Hypersonic @feature (D-090)
+		{ "DiveCurveAngle",			INI::parseAngleReal,						nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveCurveAngle ) },	// Hypersonic @feature (D-152)
+		{ "DiveSpeedFactor",		INI::parsePercentToReal,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveSpeedFactor ) },	// Hypersonic @feature (D-152)
+		{ "TurnEaseTime",				INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_turnEaseFrames ) },	// Hypersonic @feature (D-152)
+		{ "MaxBankAngle",				INI::parseAngleReal,						nullptr, offsetof( CruiseFlightUpdateModuleData, m_maxBankAngle ) },		// Hypersonic @feature (D-152)
+		{ "SalvoGap",						INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_salvoGapFrames ) },	// Hypersonic @feature (D-152)
+		{ "SalvoRadius",				INI::parseReal,									nullptr, offsetof( CruiseFlightUpdateModuleData, m_salvoRadius ) },		// Hypersonic @feature (D-152)
+		{ "SalvoSpacing",				INI::parseReal,									nullptr, offsetof( CruiseFlightUpdateModuleData, m_salvoSpacing ) },		// Hypersonic @feature (D-152)
 		{ "LaunchPrepareTime",	INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_prepareFrames ) },
 		{ "Warhead",						INI::parseWeaponTemplate,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_warhead ) },
 		{ "BoostTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_boostFrames ) },
@@ -142,6 +166,11 @@ CruiseFlightUpdate::CruiseFlightUpdate( Thing *thing, const ModuleData* moduleDa
 	m_yaw = 0.0f;
 	m_pitch = 0.0f;
 	m_pitchSpeed = 0.0f;
+	m_yawSpeed = 0.0f;
+	m_diveStartDist = 0.0f;
+	m_diveHeight = 0.0f;
+	m_leaveFrame = 0;
+	m_salvoTarget.zero();
 	m_boostFramesLeft = 0;
 	m_speedUpgrade = nullptr;
 	if( data->m_speedUpgradeName.isNotEmpty() && TheUpgradeCenter != nullptr )
@@ -223,6 +252,61 @@ Real CruiseFlightUpdate::getSpeed() const
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature dive speed (D-152): in the dive the speed grows evenly over the first half of the dive distance
+// to DiveSpeedFactor x the cruise speed and stays there to the impact.
+Real CruiseFlightUpdate::getDiveSpeedFactor( Real horizontal ) const
+{
+	const CruiseFlightUpdateModuleData *data = getCruiseFlightUpdateModuleData();
+	if( m_state != FLIGHT_DIVE || data->m_diveSpeedFactor == 1.0f || m_diveStartDist <= 0.0f )
+		return 1.0f;
+	Real done = 2.0f * ( 1.0f - horizontal / m_diveStartDist );
+	return 1.0f + ( data->m_diveSpeedFactor - 1.0f ) * clampReal( done, 0.0f, 1.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature salvos (D-152): still on the launcher preparing, or left within the salvo window.
+Bool CruiseFlightUpdate::isInSalvoWindow( UnsignedInt now ) const
+{
+	if( m_state == FLIGHT_PREPARING )
+		return TRUE;
+	if( m_state == FLIGHT_CLIMB_CRUISE || m_state == FLIGHT_DIVE )
+		return m_leaveFrame + SALVO_WINDOW_FRAMES >= now;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature salvos (D-152): the drones of the launching player that belong to the same salvo.
+struct SalvoScan
+{
+	const Object*	self;
+	Coord3D				target;
+	Real					radiusSqr;
+	UnsignedInt		now;
+	UnsignedInt		lastLeave;
+	Int						count;
+	Coord3D				impacts[SALVO_MAX_MEMBERS];
+};
+
+static void salvoScanCallback( Object *obj, void *userData )
+{
+	SalvoScan *scan = (SalvoScan *)userData;
+	if( obj == scan->self || obj->isEffectivelyDead() )
+		return;
+	const CruiseFlightUpdate *flight = CruiseFlightUpdate::findFlight( obj );
+	if( flight == nullptr || !flight->isInSalvoWindow( scan->now ) )
+		return;
+	Real dx = flight->getSalvoTarget()->x - scan->target.x;
+	Real dy = flight->getSalvoTarget()->y - scan->target.y;
+	if( dx * dx + dy * dy > scan->radiusSqr )
+		return;
+	if( flight->getLeaveFrame() > scan->lastLeave )
+		scan->lastLeave = flight->getLeaveFrame();
+	if( scan->count < SALVO_MAX_MEMBERS )
+		scan->impacts[scan->count] = *flight->getImpactPoint();
+	++scan->count;
+}
+
+//-------------------------------------------------------------------------------------------------
 // The launch order: the impact point is decided now (the warhead's scatter disc around the target, or the
 // designated object), then the drone waits out its launch preparation on the launcher.
 //-------------------------------------------------------------------------------------------------
@@ -233,8 +317,65 @@ Bool CruiseFlightUpdate::launch( const Coord3D *target )
 	if( target == nullptr || m_state != FLIGHT_ON_LAUNCHER || obj->isEffectivelyDead() || data->m_speed <= 0.0f )
 		return FALSE;
 
+	// Hypersonic @feature salvos (D-152): the other drones of this player's salvo (same target area, preparing or just
+	// gone), in the deterministic order of the player's objects
+	const UnsignedInt now = TheGameLogic->getFrame();
+	SalvoScan scan;
+	scan.self = obj;
+	scan.target = *target;
+	scan.radiusSqr = data->m_salvoRadius * data->m_salvoRadius;
+	scan.now = now;
+	scan.lastLeave = 0;
+	scan.count = 0;
+	Player *player = obj->getControllingPlayer();
+	if( data->m_salvoGapFrames > 0 && player != nullptr )
+		player->iterateObjects( salvoScanCallback, &scan );
+
 	if( data->m_warhead != nullptr )
+	{
 		data->m_warhead->computeStrikeAimPoint( obj, target, &m_impact );
+
+		// Hypersonic @feature salvos (D-152): each member aims at its own point of the same scatter disc: draws are
+		// repeated (synced random) until the point is SalvoSpacing (at most the scatter radius) from the others; when
+		// no draw gets there the farthest one is kept. The scatter rules themselves are unchanged.
+		const Int compared = scan.count < SALVO_MAX_MEMBERS ? scan.count : SALVO_MAX_MEMBERS;
+		Real spacing = data->m_salvoSpacing;
+		Real radius = data->m_warhead->getScatterRadiusForSource( obj );
+		if( spacing > radius )
+			spacing = radius;
+		if( compared > 0 && spacing > 0.0f )
+		{
+			Coord3D best = m_impact;
+			Real bestSqr = -1.0f;
+			for( Int attempt = 0; attempt < SALVO_AIM_TRIES; ++attempt )
+			{
+				if( attempt > 0 )
+				{
+					Coord3D previous = m_impact;
+					data->m_warhead->computeStrikeAimPoint( obj, target, &m_impact );
+					if( m_impact.x == previous.x && m_impact.y == previous.y )
+						break;	// no scatter (a designated target): every draw is the same point
+				}
+				Real nearestSqr = 1.0e30f;
+				for( Int i = 0; i < compared; ++i )
+				{
+					Real ex = m_impact.x - scan.impacts[i].x;
+					Real ey = m_impact.y - scan.impacts[i].y;
+					Real dSqr = ex * ex + ey * ey;
+					if( dSqr < nearestSqr )
+						nearestSqr = dSqr;
+				}
+				if( nearestSqr > bestSqr )
+				{
+					bestSqr = nearestSqr;
+					best = m_impact;
+				}
+				if( nearestSqr >= spacing * spacing )
+					break;
+			}
+			m_impact = best;
+		}
+	}
 	else
 	{
 		m_impact = *target;
@@ -243,6 +384,11 @@ Bool CruiseFlightUpdate::launch( const Coord3D *target )
 
 	m_state = FLIGHT_PREPARING;
 	m_framesLeft = data->m_prepareFrames;
+	// Hypersonic @feature salvos (D-152): leave SalvoGap after the last member of the salvo
+	if( scan.count > 0 && scan.lastLeave + data->m_salvoGapFrames > now + m_framesLeft )
+		m_framesLeft = scan.lastLeave + data->m_salvoGapFrames - now;
+	m_leaveFrame = now + m_framesLeft;
+	m_salvoTarget = *target;
 	setWakeFrame( obj, UPDATE_SLEEP_NONE );
 	return TRUE;
 }
@@ -271,6 +417,10 @@ void CruiseFlightUpdate::startFlight()
 	Real horizontal = sqrtf( forward.X * forward.X + forward.Y * forward.Y );
 	m_pitch = (Real)atan2( forward.Z, horizontal );
 	m_pitchSpeed = 0.0f;
+	m_yawSpeed = 0.0f;
+	m_diveStartDist = 0.0f;
+	m_diveHeight = 0.0f;
+	m_leaveFrame = TheGameLogic->getFrame();
 
 	// safety limit on the flight time: the straight route, climbing to the highest terrain on it + the clearance
 	// and back down (the terrain-following flight is never longer than that)
@@ -363,11 +513,23 @@ Real CruiseFlightUpdate::followTerrain( const Coord3D *pos, Real dirX, Real dirY
 // Position and orientation: nose (+X) along the flight path, wings level.
 void CruiseFlightUpdate::setFlightTransform( const Coord3D *pos )
 {
+	const CruiseFlightUpdateModuleData *data = getCruiseFlightUpdateModuleData();
 	Real cy = Cos( m_yaw ), sy = Sin( m_yaw );
 	Real cp = Cos( m_pitch ), sp = Sin( m_pitch );
 	Vector3 x( cp * cy, cp * sy, sp );
 	Vector3 y( -sy, cy, 0.0f );
 	Vector3 z( -sp * cy, -sp * sy, cp );
+	// Hypersonic @feature banked turns (D-152): roll into the turn (left wing down in a left turn) in proportion to the
+	// turn rate, up to MaxBankAngle at the full TurnRate
+	if( data->m_maxBankAngle > 0.0f && data->m_turnRate > 0.0f && m_yawSpeed != 0.0f )
+	{
+		Real roll = clampReal( -data->m_maxBankAngle * m_yawSpeed / data->m_turnRate, -data->m_maxBankAngle, data->m_maxBankAngle );
+		Real cr = Cos( roll ), sr = Sin( roll );
+		Vector3 yr = y * cr + z * sr;
+		Vector3 zr = z * cr - y * sr;
+		y = yr;
+		z = zr;
+	}
 	Matrix3D mtx( x, y, z, Vector3( pos->x, pos->y, pos->z ) );
 	getObject()->setTransformMatrix( &mtx );
 }
@@ -380,13 +542,13 @@ void CruiseFlightUpdate::fly()
 	const CruiseFlightUpdateModuleData *data = getCruiseFlightUpdateModuleData();
 	Object *obj = getObject();
 	Coord3D pos = *obj->getPosition();
-	const Real speed = getSpeed();
 
 	Real dx = m_impact.x - pos.x;
 	Real dy = m_impact.y - pos.y;
 	Real dz = m_impact.z - pos.z;
 	Real horizontal = sqrtf( dx * dx + dy * dy );
 	Real dist = sqrtf( horizontal * horizontal + dz * dz );
+	const Real speed = getSpeed() * getDiveSpeedFactor( horizontal );	// Hypersonic @feature dive speed (D-152)
 
 	// arrives this frame
 	if( dist <= speed )
@@ -412,11 +574,22 @@ void CruiseFlightUpdate::fly()
 	if( m_state == FLIGHT_CLIMB_CRUISE && lineOfSight >= data->m_diveAngle )
 		m_state = FLIGHT_DIVE;
 
+	// Hypersonic @feature curved dive (D-152): with DiveCurveAngle the dive starts level, 2 x height / tan(DiveCurveAngle)
+	// from the impact point (height above it now), and follows a parabola that reaches DiveCurveAngle at the impact
+	if( m_state == FLIGHT_CLIMB_CRUISE && data->m_diveCurveAngle > 0.0f && -dz > 0.0f && m_pitch < DIVE_LEAD_MAX_CLIMB )
+	{
+		Real tanEnd = (Real)tan( data->m_diveCurveAngle );
+		if( tanEnd > 0.0f && horizontal <= 2.0f * -dz / tanEnd )
+		{
+			m_state = FLIGHT_DIVE;
+			m_diveHeight = -dz;
+		}
+	}
 	// Hypersonic @feature smooth dive (D-090): with DiveEaseTime the pitch-over starts before the point where the
 	// DiveAngle line through the impact point meets the flight path: by the lead-in of a turn at PitchRate (radius
 	// speed / PitchRate, tangent length radius * tan(DiveAngle / 2)) plus half the distance flown while the pitch rate
 	// builds up, so the path curves into the dive line and the drone dives along it at DiveAngle.
-	if( m_state == FLIGHT_CLIMB_CRUISE && data->m_diveEaseFrames > 0 && data->m_pitchRate > 0.0f
+	if( m_state == FLIGHT_CLIMB_CRUISE && data->m_diveCurveAngle <= 0.0f && data->m_diveEaseFrames > 0 && data->m_pitchRate > 0.0f
 		&& -dz > 0.0f && m_pitch < DIVE_LEAD_MAX_CLIMB )
 	{
 		Real tanDive = (Real)tan( data->m_diveAngle );
@@ -425,6 +598,10 @@ void CruiseFlightUpdate::fly()
 			m_state = FLIGHT_DIVE;
 	}
 
+	// Hypersonic @feature (D-152): where the dive began (the dive speed and the dive curve are measured from there)
+	if( m_state == FLIGHT_DIVE && m_diveStartDist <= 0.0f )
+		m_diveStartDist = horizontal > 1.0f ? horizontal : 1.0f;
+
 	Real wantedPitch;
 	Real pitchRate = data->m_pitchRate;
 	Real turnRate = data->m_turnRate;
@@ -432,9 +609,22 @@ void CruiseFlightUpdate::fly()
 	{
 		// straight at the impact point; close in, the steering tightens so the dive always ends on it
 		wantedPitch = -lineOfSight;
+		Bool onCurve = FALSE;
+		// Hypersonic @feature curved dive (D-152): follow the parabola height x u x (2 - u), u = distance left / distance
+		// at the start (level at the start, DiveCurveAngle at the impact); a height error is closed over
+		// DIVE_CURVE_HOLD_FRAMES of flight. The last frames aim straight at the impact point (the curve's end angle).
+		if( m_diveHeight > 0.0f && horizontal > speed * DIVE_CURVE_FINAL_FRAMES )
+		{
+			Real u = clampReal( horizontal / m_diveStartDist, 0.0f, 1.0f );
+			Real slope = 2.0f * m_diveHeight / m_diveStartDist * ( 1.0f - u );
+			Real curveHeight = m_diveHeight * u * ( 2.0f - u );
+			Real error = curveHeight - ( pos.z - m_impact.z );
+			wantedPitch = -(Real)atan( slope ) + (Real)atan2( error, speed * DIVE_CURVE_HOLD_FRAMES );
+			onCurve = TRUE;
+		}
 		Real tighten = 2.0f * speed / dist;
 		Real pitchError = (Real)fabs( wantedPitch - m_pitch );
-		if( pitchError * tighten > pitchRate )
+		if( !onCurve && pitchError * tighten > pitchRate )
 			pitchRate = pitchError * tighten;
 		if( horizontal > 1.0f )
 		{
@@ -477,7 +667,31 @@ void CruiseFlightUpdate::fly()
 	m_pitchSpeed = pitchStep;
 	m_pitch += pitchStep;
 	if( horizontal > 1.0f )
-		m_yaw = normalizeAngle( m_yaw + clampReal( normalizeAngle( (Real)atan2( dy, dx ) - m_yaw ), -turnRate, turnRate ) );
+	{
+		Real yawError = normalizeAngle( (Real)atan2( dy, dx ) - m_yaw );
+		Real yawStep = clampReal( yawError, -turnRate, turnRate );
+		// Hypersonic @feature banked turns (D-152): the turn rate changes by at most TurnRate / TurnEaseTime per frame and
+		// slows down before the heading is reached (no snapping onto a new heading). The tightened steering close to the
+		// impact point (above TurnRate) is not eased, so the dive still ends on it.
+		if( data->m_turnEaseFrames > 0 && turnRate <= data->m_turnRate )
+		{
+			Real accel = data->m_turnRate / (Real)data->m_turnEaseFrames;
+			Real wanted = sqrtf( 2.0f * accel * (Real)fabs( yawError ) );
+			if( wanted > turnRate )
+				wanted = turnRate;
+			if( yawError < 0.0f )
+				wanted = -wanted;
+			yawStep = m_yawSpeed + clampReal( wanted - m_yawSpeed, -accel, accel );
+			if( (Real)fabs( yawError ) < (Real)fabs( yawStep ) && (Real)fabs( yawError ) <= accel )
+				yawStep = yawError;	// arrived
+		}
+		m_yawSpeed = yawStep;
+		m_yaw = normalizeAngle( m_yaw + yawStep );
+	}
+	else
+	{
+		m_yawSpeed = 0.0f;
+	}
 
 	Real cp = Cos( m_pitch );
 	pos.x += speed * cp * Cos( m_yaw );
@@ -573,13 +787,14 @@ void CruiseFlightUpdate::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: booster burn (D-044)
-	* 3: Hypersonic @feature smooth dive (D-090): pitch speed */
+	* 3: Hypersonic @feature smooth dive (D-090): pitch speed
+	* 4: Hypersonic @feature (D-152): turn speed, dive start and height, salvo leave frame and target */
 // ------------------------------------------------------------------------------------------------
 void CruiseFlightUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 4;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -599,6 +814,14 @@ void CruiseFlightUpdate::xfer( Xfer *xfer )
 		xfer->xferUnsignedInt( &m_boostFramesLeft );
 	if( version >= 3 )
 		xfer->xferReal( &m_pitchSpeed );
+	if( version >= 4 )
+	{
+		xfer->xferReal( &m_yawSpeed );
+		xfer->xferReal( &m_diveStartDist );
+		xfer->xferReal( &m_diveHeight );
+		xfer->xferUnsignedInt( &m_leaveFrame );
+		xfer->xferCoord3D( &m_salvoTarget );
+	}
 
 }
 

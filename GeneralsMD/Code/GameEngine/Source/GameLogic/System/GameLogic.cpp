@@ -1133,6 +1133,64 @@ void GameLogic::setGameMode( GameMode mode )
 /** Entry point for starting a new game, the engine is already in clean state at this
 	* point and ready to load up with all the data */
 // ------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature Iran AI on any map (Generals Hypersonic D-146 part B): a skirmish AI player only plays when the
+// map has a side of its faction (the stock maps' SkirmishAmerica, SkirmishChina, ...; Player::initFromDict), whose
+// scripts then come from SkirmishScripts.scb by the side's name. Our build adds a SkirmishIran side to the stock maps
+// (tools/iran_ai.py); custom and downloaded maps lack it, so an Iran AI stayed idle there. Before the map's sides become
+// the skirmish sides, a map without any Iran side gets the same SkirmishIran side and its default team the build
+// tool adds (not saved into the map). Maps that already have an Iran side are not touched. Every machine loads the
+// same map with the same rules, so this is deterministic in multiplayer.
+// ------------------------------------------------------------------------------------------------
+static Bool addMissingIranSkirmishSide()
+{
+	static const char *IRAN_SKIRMISH_PLAYER = "SkirmishIran";
+	static const char *IRAN_FACTION = "FactionIran";
+	static const char *IRAN_SIDE = "Iran";
+
+	const PlayerTemplate *iranTemplate = ThePlayerTemplateStore->findPlayerTemplate( NAMEKEY( IRAN_FACTION ) );
+	if( iranTemplate == nullptr || TheSidesList->getNumSides() >= MAX_PLAYER_COUNT )
+		return FALSE;
+
+	Bool hasSkirmishSide = FALSE;
+	for( Int i = 0; i < TheSidesList->getNumSides(); ++i )
+	{
+		const Dict *d = TheSidesList->getSideInfo( i )->getDict();
+		AsciiString name = d->getAsciiString( TheKey_playerName );
+		if( name == IRAN_SKIRMISH_PLAYER )
+			return FALSE;
+		const PlayerTemplate *pt = ThePlayerTemplateStore->findPlayerTemplate( NAMEKEY( d->getAsciiString( TheKey_playerFaction ) ) );
+		if( pt != nullptr && pt->getSide() == IRAN_SIDE )
+			return FALSE;
+		if( name.startsWith( "Skirmish" ) )
+			hasSkirmishSide = TRUE;
+	}
+	if( !hasSkirmishSide )
+		return FALSE;	// not a skirmish map (no skirmish AI sides at all): leave it alone
+
+	Dict side;
+	side.setAsciiString( TheKey_playerName, IRAN_SKIRMISH_PLAYER );
+	side.setBool( TheKey_playerIsHuman, false );
+	side.setUnicodeString( TheKey_playerDisplayName, UnicodeString( L"SkirmishIran" ) );
+	side.setAsciiString( TheKey_playerFaction, IRAN_FACTION );
+	side.setAsciiString( TheKey_playerAllies, AsciiString::TheEmptyString );
+	side.setAsciiString( TheKey_playerEnemies, AsciiString::TheEmptyString );
+	TheSidesList->addSide( &side );
+
+	AsciiString teamName;
+	teamName.format( "team%s", IRAN_SKIRMISH_PLAYER );
+	if( TheSidesList->findTeamInfo( teamName ) == nullptr )
+	{
+		Dict team;
+		team.setAsciiString( TheKey_teamName, teamName );
+		team.setAsciiString( TheKey_teamOwner, IRAN_SKIRMISH_PLAYER );
+		team.setBool( TheKey_teamIsSingleton, true );
+		TheSidesList->addTeam( &team );
+	}
+	DEBUG_LOG(( "Hypersonic: map has no Iran skirmish side, added %s (D-146)", IRAN_SKIRMISH_PLAYER ));
+	return TRUE;
+}
+
 void GameLogic::startNewGame( Bool loadingSaveGame )
 {
 	try
@@ -1378,8 +1436,15 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 		if (TheGameEngine->isMultiplayerSession() || isSkirmishOrSkirmishReplay)
 		{
+			// Hypersonic @feature (D-146 part B) an Iran skirmish AI also on maps without a SkirmishIran side
+			const Bool addedIranSide = addMissingIranSkirmishSide();
 			// Saves off any player, and resets the sides to 0 players so we can add the skirmish players.
 			TheSidesList->prepareForMP_or_Skirmish();
+			// Hypersonic @fix (D-146 part B): a map with its own scripts skips SkirmishScripts.scb, which left the added
+			// side without scripts (a crash when an Iran AI was picked): load its scripts and teams from the standard file
+			// (an empty script list at worst); the map's own scripts are not touched
+			if( addedIranSide )
+				TheSidesList->loadStandardSkirmishScriptsForSide( AsciiString( "SkirmishIran" ) );
 		}
 
 		//DEBUG_LOG(("Starting LAN game with %d players", game->getNumPlayers()));

@@ -259,6 +259,7 @@ public:
 		m_payload.clear();
 		m_putInContainerName.clear();
 		m_transportName.clear();
+		m_patternScatterWeaponName.clear();
 	}
 
 	virtual Object* create(const Object *primaryObj, const Coord3D *primary, const Coord3D *secondary, Real angle, UnsignedInt lifetimeFrames = 0 ) const override
@@ -310,6 +311,40 @@ public:
 			CWy = dx * s + dy * c + dy;
 		}
 
+		// Hypersonic @feature fixed spread pattern (Generals Hypersonic D-152): with PatternScatterWeapon the formation
+		// flies a staggered V: member n is ((n + 1) / 2) x spacing to the side (odd left, even right, as stock) and
+		// n x PATTERN_STAGGER x spacing behind the lead, so they arrive one after another (never two blasts at once, one
+		// warhead killing its neighbour in the air). Each aims at its own spot: its side offset shrunk so the outermost
+		// lies PATTERN_SIDE_FILL, its back offset so the last lies PATTERN_BACK_FILL of that weapon's scatter radius
+		// (Guidance upgrades of the launching player included) from the target. The side order never changes on the
+		// way, so their diving warheads never cross. No random draw (the fired weapon should have no scatter of its
+		// own). Without it: the stock V and convergence below.
+		Bool pattern = FALSE;
+		Real patternSide = 0.0f, patternBack = 0.0f;
+		Real backX = 0.0f, backY = 0.0f;
+		const Real PATTERN_STAGGER = 1.25f;
+		if( m_patternScatterWeaponName.isNotEmpty() && m_formationSize > 1 && TheWeaponStore != nullptr )
+		{
+			const Real PATTERN_SIDE_FILL = 0.7f;
+			const Real PATTERN_BACK_FILL = 0.4f;
+			const WeaponTemplate *patternWeapon = TheWeaponStore->findWeaponTemplate( m_patternScatterWeaponName );
+			DEBUG_ASSERTCRASH( patternWeapon != nullptr, ("DeliverPayload: unknown PatternScatterWeapon '%s'", m_patternScatterWeaponName.str()) );
+			Real bx = primary->x - secondary->x;
+			Real by = primary->y - secondary->y;
+			Real len = sqrtf( bx * bx + by * by );
+			Real outerSide = (Real)( m_formationSize / 2 ) * m_formationSpacing;
+			Real outerBack = (Real)( m_formationSize - 1 ) * PATTERN_STAGGER * m_formationSpacing;
+			if( patternWeapon != nullptr && len > 0.0f && outerSide > 0.0f && outerBack > 0.0f )
+			{
+				Real radius = patternWeapon->getScatterRadiusForSource( primaryObj );
+				pattern = TRUE;
+				backX = bx / len;
+				backY = by / len;
+				patternSide = PATTERN_SIDE_FILL * radius / outerSide;
+				patternBack = PATTERN_BACK_FILL * radius / outerBack;
+			}
+		}
+
 		Object *firstTransport = nullptr;
 		for( UnsignedInt formationIndex = 0; formationIndex < m_formationSize; formationIndex++ )
 		{
@@ -331,6 +366,24 @@ public:
 				offset.y = CWy * offsetMultiplier;
 			}
 
+			// Hypersonic @feature fixed spread pattern (D-152): the staggered V (see above); its aim spot below
+			Coord3D side, back;
+			side.zero();
+			back.zero();
+			if( pattern )
+			{
+				Real sideDist = (Real)( ( formationIndex + 1 ) / 2 ) * m_formationSpacing;
+				if( formationIndex % 2 == 0 )
+					sideDist = -sideDist;	// even: the CW (right) side, as the stock V
+				side.x = -backY * sideDist;
+				side.y = backX * sideDist;
+				Real backDist = (Real)formationIndex * PATTERN_STAGGER * m_formationSpacing;
+				back.x = backX * backDist;
+				back.y = backY * backDist;
+				offset.x = side.x + back.x;
+				offset.y = side.y + back.y;
+			}
+
 			Coord3D startPos = *primary;
 			Coord3D moveToPos = *secondary;
 			startPos.add( offset );
@@ -343,8 +396,16 @@ public:
 			//Our target position only applies when using fireweapon and when we have multiple planes,
 			//as is the case with the napalm strike. The target position either be somewhere between the
 			//moveToPos of the lead plane and that of the relative offset -- determined by the convergenceFactor.
-			targetPos.x += offset.x * (1.0f - m_convergenceFactor);
-			targetPos.y += offset.y * (1.0f - m_convergenceFactor);
+			if( pattern )
+			{
+				targetPos.x += side.x * patternSide + back.x * patternBack;	// Hypersonic @feature fixed spread pattern (D-152)
+				targetPos.y += side.y * patternSide + back.y * patternBack;
+			}
+			else
+			{
+				targetPos.x += offset.x * (1.0f - m_convergenceFactor);
+				targetPos.y += offset.y * (1.0f - m_convergenceFactor);
+			}
 
 
 			// first guy in each formation is always spot-on (to keep targeting cursor well-matched)
@@ -537,6 +598,7 @@ public:
 			{ "WeaponConvergenceFactor",	INI::parseReal,									nullptr, offsetof( DeliverPayloadNugget, m_convergenceFactor ) },
 			{ "WeaponErrorRadius",				INI::parseReal,									nullptr, offsetof( DeliverPayloadNugget, m_errorRadius ) },
 			{ "DelayDeliveryMax",					INI::parseDurationUnsignedInt,	nullptr, offsetof( DeliverPayloadNugget, m_delayDeliveryFramesMax ) },
+			{ "PatternScatterWeapon",			INI::parseAsciiString,				nullptr, offsetof( DeliverPayloadNugget, m_patternScatterWeaponName ) },	// Hypersonic @feature (D-152)
 
 			//Payload information (it's all created now and stored inside)
 			{ "Payload",									parsePayload,									nullptr, 0 },
@@ -570,6 +632,7 @@ private:
 	//Specific data needed to create the transport(s), internal payload, and initial physics.
   AsciiString           m_transportName;
 	AsciiString						m_putInContainerName;
+	AsciiString						m_patternScatterWeaponName;	///< Hypersonic @feature fixed spread pattern (D-152)
 	std::vector<Payload>	m_payload;
 	Real									m_formationSpacing;
 	Real									m_convergenceFactor;

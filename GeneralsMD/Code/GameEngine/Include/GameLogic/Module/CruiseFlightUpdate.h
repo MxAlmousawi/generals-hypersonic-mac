@@ -39,6 +39,18 @@
 //                    instead of bending sharply at it, and the pitch rate builds up and winds down over
 //                    DiveEaseTime (no sudden start or stop of the pitch-over).
 //
+//         Hypersonic @feature D-152 (all opt-in, 0 = the behaviour above):
+//           curved dive   DiveCurveAngle: the dive starts level and steepens along a parabola to this angle at the
+//                         impact point; it begins 2 x height / tan(DiveCurveAngle) out, so it scales with the height
+//                         above the impact point (replaces the DiveAngle start for a drone that is not climbing);
+//           dive speed    DiveSpeedFactor: the speed grows over the first half of the dive to this x the cruise speed;
+//           banked turns  TurnEaseTime: the turn rate builds up and winds down over this time (no snapping to a new
+//                         heading); MaxBankAngle: the drone rolls into the turn, in proportion to its turn rate;
+//           salvos        SalvoGap: drones of one player launched at nearly the same point (within SalvoRadius of
+//                         each other's target, while the other is preparing or left within the last 3 s) leave their
+//                         launchers at least this far apart, and each picks its impact point (same scatter disc, the
+//                         same draw) at least SalvoSpacing (at most the scatter radius) from the others' if it can.
+//
 //         EngineSound loops on the drone while it is in the air (client audio, restarted every second while it is
 //         not playing, e.g. culled by distance at launch).
 //
@@ -82,6 +94,13 @@ public:
 	Real										m_pitchRate;				///< radians per frame (deg/sec in INI)
 	Real										m_turnRate;					///< radians per frame (deg/sec in INI)
 	UnsignedInt							m_diveEaseFrames;	///< Hypersonic @feature smooth dive (D-090): pitch rate ramp in the dive (0: off)
+	Real										m_diveCurveAngle;	///< Hypersonic @feature (D-152) radians at the impact point of the curved dive (0: off)
+	Real										m_diveSpeedFactor;	///< Hypersonic @feature (D-152) dive speed / cruise speed (1: off)
+	UnsignedInt							m_turnEaseFrames;	///< Hypersonic @feature (D-152) turn rate ramp (0: off)
+	Real										m_maxBankAngle;		///< Hypersonic @feature (D-152) radians of roll at the full turn rate (0: off)
+	UnsignedInt							m_salvoGapFrames;	///< Hypersonic @feature (D-152) least gap between salvo departures (0: off)
+	Real										m_salvoRadius;		///< Hypersonic @feature (D-152) targets this close together form one salvo
+	Real										m_salvoSpacing;		///< Hypersonic @feature (D-152) wanted distance between the impact points of a salvo
 	UnsignedInt							m_prepareFrames;		///< on the launcher before it leaves (booster ignition)
 	const WeaponTemplate*		m_warhead;					///< scatter rules at launch, detonation at the impact point
 	UnsignedInt							m_boostFrames;			///< booster burn after leaving the launcher (0: no booster)
@@ -122,6 +141,10 @@ public:
 	Bool isWaitingOnLauncher() const { return m_state == FLIGHT_ON_LAUNCHER; }
 	Bool isPreparing() const { return m_state == FLIGHT_PREPARING; }
 	const Coord3D *getImpactPoint() const { return &m_impact; }
+	// Hypersonic @feature salvos (D-152)
+	Bool isInSalvoWindow( UnsignedInt now ) const;	///< preparing, or left its launcher within the salvo window
+	UnsignedInt getLeaveFrame() const { return m_leaveFrame; }
+	const Coord3D *getSalvoTarget() const { return &m_salvoTarget; }
 
 	/// Launch at a ground point: picks the impact point (Warhead scatter) and starts the launch preparation.
 	Bool launch( const Coord3D *target );
@@ -134,6 +157,7 @@ private:
 	void dropBooster();
 	void detonate( const Coord3D *pos );
 	Real getSpeed() const;
+	Real getDiveSpeedFactor( Real horizontal ) const;	///< Hypersonic @feature (D-152)
 	void setFlightTransform( const Coord3D *pos );
 	void startEngineSound();
 	void stopEngineSound();
@@ -150,5 +174,10 @@ private:
 	Real										m_yaw;						///< heading
 	Real										m_pitch;					///< flight path angle, positive up
 	Real										m_pitchSpeed;			///< Hypersonic @feature smooth dive (D-090): pitch change of the last frame
+	Real										m_yawSpeed;				///< Hypersonic @feature banked turns (D-152): heading change of the last frame
+	Real										m_diveStartDist;	///< Hypersonic @feature (D-152) horizontal distance where the dive began (0: not yet)
+	Real										m_diveHeight;			///< Hypersonic @feature (D-152) curved dive: height above the impact point at its start (0: straight dive)
+	UnsignedInt							m_leaveFrame;			///< Hypersonic @feature salvos (D-152): frame it leaves (left) its launcher
+	Coord3D									m_salvoTarget;		///< Hypersonic @feature salvos (D-152): the ordered target point (before scatter)
 	const UpgradeTemplate*	m_speedUpgrade;		///< resolved m_speedUpgradeName
 };
