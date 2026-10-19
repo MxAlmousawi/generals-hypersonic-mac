@@ -44,6 +44,8 @@
 //         Hypersonic @feature (D-110): MunitionPicker = Legacy   the Iran AI aims its launches the D-078 way (comparison
 //           runs); every AI launch at an object is logged in events.txt with the object's fate (STRIKE lines)
 //         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
+//         Hypersonic @feature (voice showcase): At = <s> Voice <tag> <Select|Move|Attack|other key>   plays that
+//           object's voice like a player order does (other keys: UnitSpecificSounds, e.g. VoiceCreate)
 //         Hypersonic @feature (AI team battle): Player = <PlayerTemplate> <team> [Easy|Medium|Hard] [start]   with AIBattle:
 //           instead of Iran vs Enemy, up to 7 AI players (slots 1-7, the observer keeps slot 0), allied by team number
 //           (1-4), start 1-based (default random); the game quits when one team is left. battle.csv, production.csv
@@ -1054,6 +1056,32 @@ void HypersonicScenario::runCommand( const Command &cmd )
 			TheInGameUI->selectDrawable( draw );
 		}
 		event( "select %s: %s", a[1].str(), draw ? "done" : "no such object" );
+	}
+	// Hypersonic @feature (voice showcase): play an object's voice event, as the client does for a player's order
+	// (harness Move/Attack orders come from script and stay silent)
+	else if( is( verb, "Voice" ) && n >= 3 )
+	{
+		Object *obj = findTagged( a[1] );
+		const AudioEventRTS *voice = nullptr;
+		if( obj )
+		{
+			const ThingTemplate *tmpl = obj->getTemplate();
+			if( is( a[2], "Select" ) )
+				voice = tmpl->getVoiceSelect();
+			else if( is( a[2], "Move" ) )
+				voice = tmpl->getVoiceMove();
+			else if( is( a[2], "Attack" ) )
+				voice = tmpl->getVoiceAttack();
+			else
+				voice = tmpl->getPerUnitSound( a[2] );
+		}
+		if( voice && TheAudio )
+		{
+			AudioEventRTS sound = *voice;
+			sound.setObjectID( obj->getID() );
+			TheAudio->addAudioEvent( &sound );
+		}
+		event( "voice %s %s: %s", a[1].str(), a[2].str(), !obj ? "no such object" : voice ? voice->getEventName().str() : "no such voice" );
 	}
 	else if( is( verb, "Health" ) && n >= 3 )
 	{
