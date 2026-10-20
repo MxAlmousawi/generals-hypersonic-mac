@@ -489,6 +489,9 @@ public:
 	Bool isPlayFXWhenStealthed() const { return m_playFXWhenStealthed; }
 	Bool getDieOnDetonate() const { return m_dieOnDetonate; }
 	InterceptorClassType getInterceptorClass() const { return m_interceptorClass; }
+	Int getMissileHitsToKill() const { return m_missileHitsToKill; }
+	Real getDroneHitChanceScale() const { return m_droneHitChanceScale; }
+	Real getMissileHitChanceScale() const { return m_missileHitChanceScale; }
 
 	// Hypersonic @feature SAM lead interception (Generals Hypersonic D-038). A SAM-class weapon whose projectile is a
 	// target-following MissileAIUpdate missile engages SAMHitIsLethal targets at a predicted intercept point.
@@ -509,6 +512,22 @@ public:
 	// Hypersonic @feature cluster warhead (Generals Hypersonic D-048): ClusterCount > 0 with a ClusterWeapon makes the
 	// weapon's damage a spread of bomblets instead of one blast (see dealDamageInternal).
 	Bool isClusterWeapon() const { return m_clusterCount > 0 && m_clusterWeapon != nullptr; }
+	// Hypersonic @feature one-by-one release (Generals Hypersonic D-162): ClusterReleaseInterval > 0 on a cluster weapon whose
+	// ClusterWeapon has a ProjectileObject: the ballistic missile carrying it does not burst; past its apex it releases the
+	// ClusterCount warheads one at a time (MissileAIUpdate::updateClusterRelease), the last one ClusterReleaseLead before
+	// it lands itself, then detonates on the aim point with ClusterCenterWeapon (the missile is the centre warhead).
+	Bool isClusterReleaseWeapon() const { return isClusterWeapon() && m_clusterReleaseInterval > 0 && m_clusterWeapon->getProjectileTemplate() != nullptr; }
+	UnsignedInt getClusterReleaseInterval() const { return m_clusterReleaseInterval; }
+	UnsignedInt getClusterReleaseLead() const { return m_clusterReleaseLead; }
+	UnsignedInt getClusterReleaseStart() const { return m_clusterReleaseStart; }	///< (D-162) > 0: release early, this long into the arc
+	Real getClusterReleaseCarrierSpeed() const { return m_clusterReleaseCarrierSpeed; }	///< (D-162) carrier's top speed while releasing
+	Int getClusterCount() const { return m_clusterCount; }
+	Real getClusterRadius() const { return m_clusterRadius; }
+	const WeaponTemplate* getClusterWeapon() const { return m_clusterWeapon; }
+	const WeaponTemplate* getClusterCenterWeapon() const { return m_clusterCenterWeapon; }
+	/// (D-162) launch one ClusterWeapon warhead from 'carrier' to 'point', landing in 'frames' frames, leaving with the
+	/// carrier's vertical speed 'startVZ' (dist/frame); credited to 'launcherID' when it still exists.
+	void releaseClusterWarhead(const Object* carrier, ObjectID launcherID, const Coord3D* point, UnsignedInt frames, Real startVZ) const;
 
 	// Hypersonic @feature scaled explosions (Generals Hypersonic D-060): with ScaleDetonationFX = Yes, the scale at which
 	// this weapon's detonation plays 'fx' (an FXList with a ReferenceDamage): sqrt(blast damage / ReferenceDamage), where
@@ -655,6 +674,9 @@ private:
 
 	// Hypersonic @feature Generals Hypersonic combat rules (IRAN_DESIGN 7b, 7c, 10b); defaults keep stock behaviour.
 	InterceptorClassType m_interceptorClass;					///< what a hit does to a HitChanceBehavior target (GUN: normal damage, SAM: can be lethal)
+	Int m_missileHitsToKill;													///< Hypersonic (D-195) > 0: this many hits destroy a SAMHitIsLethal target (an Iran missile)
+	Real m_droneHitChanceScale;												///< Hypersonic (D-195) factor on the hit chance of a HitChanceBehavior target that is not a missile (an Iran drone)
+	Real m_missileHitChanceScale;											///< Hypersonic (D-195) factor on the hit chance of a SAMHitIsLethal target (an Iran missile)
 	Bool m_scatterRadiusUniform;											///< scatter points are uniform over the disc (sqrt of the random radius fraction)
 	ScatterRadiusUpgradeVec m_scatterRadiusUpgrades;	///< player upgrades that replace m_scatterRadius
 	AsciiString m_zeroScatterMarkerName;							///< a target carrying this marker (StickyBombUpdate) for the firer or an ally is hit with no scatter
@@ -671,6 +693,10 @@ private:
 	Real m_fxScale;																	///< (D-148) fixed size factor of its FireFX and detonation FX (1 = as authored)
 	AsciiString m_clusterCenterWeaponName;						///< (D-158) split warhead: the first (centre) warhead uses this weapon, on the aim point
 	const WeaponTemplate* m_clusterCenterWeapon;			///< post-loaded m_clusterCenterWeaponName
+	UnsignedInt m_clusterReleaseInterval;					///< (D-162) frames between one-by-one releases (0: burst at once)
+	Real m_clusterReleaseCarrierSpeed;						///< (D-162) fraction of its top speed the carrier slows to past the apex (1 = none)
+	UnsignedInt m_clusterReleaseStart;						///< (D-162) > 0: the first release this many frames after the carrier starts its arc (after climb and pitch-over); 0: past the apex, ClusterReleaseLead before landing
+	UnsignedInt m_clusterReleaseLead;							///< (D-162) frames from the last release to the carrier's own impact
 	Real m_hitChance;																///< (D-147) chance that a hit affects an airborne target without its own HitChanceBehavior (1 = always)
 
 	mutable HistoricWeaponDamageList m_historicDamage;

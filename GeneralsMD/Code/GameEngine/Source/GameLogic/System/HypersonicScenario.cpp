@@ -43,6 +43,13 @@
 //           way (comparison runs); otherwise events.txt gets AI TARGET (enemy changes) and AI PATH (push path) lines
 //         Hypersonic @feature (D-110): MunitionPicker = Legacy   the Iran AI aims its launches the D-078 way (comparison
 //           runs); every AI launch at an object is logged in events.txt with the object's fate (STRIKE lines)
+//         Hypersonic @feature (D-190): AIState = <seconds>|Off   (AI battle default 30) an AI STATE line in events.txt: the
+//           Iran AI's attack flags/counters, its Karrar/Zolfaghar count in its outer perimeter and its teams (units/in
+//           outer perimeter/state)
+//         Hypersonic @feature (D-189 optional units): IranTeamUnits = Stock   a team unit without its factory/tech holds the
+//           whole team even when it is optional (stock engine rule; comparison runs)
+//         Hypersonic @feature (D-189): MunitionPicker = D122   the D-110/D-122 kill-only picker and its restock probes
+//           instead of the D-189 strike doctrine (drone breach volleys, missile salvos; BREACH / MISSILE PLAN lines)
 //         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
 //         Hypersonic @feature (voice showcase): At = <s> Voice <tag> <Select|Move|Attack|other key>   plays that
 //           object's voice like a player order does (other keys: UnitSpecificSounds, e.g. VoiceCreate)
@@ -95,6 +102,8 @@
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/PolygonTrigger.h"
+#include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Scripts.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/TerrainLogic.h"
@@ -200,7 +209,10 @@ HypersonicScenario::HypersonicScenario() :
 	m_drawEvery( 1 ),
 	m_battle( nullptr ),
 	m_legacyMunitionPicker( FALSE ),
+	m_d122MunitionPicker( FALSE ),
 	m_legacyIranTeamTarget( FALSE ),
+	m_stockTeamUnits( FALSE ),
+	m_aiStateFrames( -1 ),
 	m_battleStartMs( 0 ),
 	m_production( nullptr ),
 	m_eliminations( 0 ),
@@ -391,9 +403,16 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 	else if( is( key, "LowDetail" ) && count > 1 )
 		m_lowDetail = isYes( tokens[1] ) ? 1 : 0;
 	else if( is( key, "MunitionPicker" ) && count > 1 )	// Hypersonic @feature (D-110)
+	{
 		m_legacyMunitionPicker = is( tokens[1], "Legacy" );
+		m_d122MunitionPicker = is( tokens[1], "D122" );	// Hypersonic @feature (D-189)
+	}
 	else if( is( key, "IranTeamTarget" ) && count > 1 )	// Hypersonic @feature (D-126)
 		m_legacyIranTeamTarget = is( tokens[1], "Legacy" );
+	else if( is( key, "IranTeamUnits" ) && count > 1 )	// Hypersonic @feature (D-189 optional units)
+		m_stockTeamUnits = is( tokens[1], "Stock" );
+	else if( is( key, "AIState" ) && count > 1 )	// Hypersonic @feature (D-190)
+		m_aiStateFrames = is( tokens[1], "Off" ) ? 0 : secondsToFrame( tokens[1] );
 	else if( is( key, "DrawEvery" ) && count > 1 )
 	{
 		m_drawEvery = atoi( tokens[1].str() );
@@ -934,6 +953,7 @@ Object *HypersonicScenario::placeObject( const AsciiString &tag, const AsciiStri
 //   Button <tag> <command button> <x> <y>   (a unit's button aimed at a position, like the player's click, D-092)
 //   Stop <tag>
 //   Health <tag> <percent of max health>   Energy <player>   (power, money and score to events.txt, D-141)
+//   Ready <tag>   (every special power of the object ready now, D-163)
 //-------------------------------------------------------------------------------------------------
 void HypersonicScenario::runCommand( const Command &cmd )
 {
@@ -1096,6 +1116,23 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		Real percent = (Real)atof( a[2].str() );
 		body->internalChangeHealth( percent / 100.0f * body->getMaxHealth() - body->getHealth() );
 		event( "health %s = %.0f / %.0f", a[1].str(), body->getHealth(), body->getMaxHealth() );
+	}
+	else if( is( verb, "Ready" ) && n >= 2 )
+	{
+		// Hypersonic @feature (D-163 test) make every special power of the object ready now (its "ready" EVA plays)
+		Object *obj = findTagged( a[1] );
+		if( obj == nullptr )
+		{
+			event( "ERROR line %d: Ready %s: no such object", cmd.m_line, a[1].str() );
+			return;
+		}
+		Int count = 0;
+		for( BehaviorModule **m = obj->getBehaviorModules(); *m; ++m )
+		{
+			SpecialPowerModuleInterface *sp = (*m)->getSpecialPower();
+			if( sp ) { sp->setReadyFrame( TheGameLogic->getFrame() ); ++count; }
+		}
+		event( "ready %s: %d special power(s)", a[1].str(), count );
 	}
 	else if( is( verb, "Energy" ) && n >= 2 )
 	{
@@ -1336,6 +1373,12 @@ void HypersonicScenario::logicUpdate()
 			writeBattleLine();
 			writeProduction();	// Hypersonic @feature (D-112)
 		}
+		const Int aiStateFrames = m_aiStateFrames < 0 ? 30 * LOGICFRAMES_PER_SECOND : m_aiStateFrames;
+		if( aiStateFrames > 0 && frame > 0 && frame % aiStateFrames == 0 )
+		{
+			writeAIState();	// Hypersonic @feature (D-190)
+			writeAIHelp();	// Hypersonic (2026-10-20)
+		}
 
 		const Bool iranWon = TheVictoryConditions->hasAchievedVictory( m_iran );
 		const Bool enemyWon = TheVictoryConditions->hasAchievedVictory( m_enemy );
@@ -1430,6 +1473,141 @@ void HypersonicScenario::countObjects( std::vector<BattleStats> &all ) const
 			++stats->m_units;
 		}
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic (2026-10-20) AI HELP, for team games: per Iran AI the ally bases it counts as under attack (flags
+// '_IRAN_ALLY_HELP_<start>', tools/iran_ai.py ally_help_scripts) and its units in teams in the 'Helping' state.
+// Written only when one of them is on, so 1v1 logs stay as they were.
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeAIHelp()
+{
+	if( m_events == nullptr || TheScriptEngine == nullptr || ThePlayerList == nullptr )
+		return;
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		Player *player = ThePlayerList->getNthPlayer( i );
+		if( player == nullptr || player->getPlayerType() != PLAYER_COMPUTER || player->getSide() != "Iran" )
+			continue;
+		const Int q = player->getMpStartIndex();
+		AsciiString flags;
+		for( Int s = 1; s <= 8; ++s )
+		{
+			AsciiString name;
+			name.format( "_IRAN_ALLY_HELP_%d%d", s, q );
+			const TFlag *flag = TheScriptEngine->getFlagByName( name );
+			if( flag != nullptr && flag->value )
+			{
+				AsciiString item;
+				item.format( " %d", s );
+				flags.concat( item );
+			}
+		}
+		Int helping = 0;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->getControllingPlayer() != player || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_STRUCTURE ) )
+				continue;
+			const Team *team = obj->getTeam();
+			if( team != nullptr && team->getState() == "Helping" )
+				++helping;
+		}
+		if( !flags.isEmpty() || helping > 0 )
+			event( "AI HELP %s (start %d): ally bases attacked:%s, helping units %d", sideLabel( player ), q + 1,
+				flags.isEmpty() ? " none" : flags.str(), helping );
+	}
+}
+
+struct AIStateTeam	///< Hypersonic @feature (D-190) one team in the AI STATE log
+{
+	AIStateTeam() : units( 0 ), inOuter( 0 ) {}
+	Int units;
+	Int inOuter;
+	AsciiString state;
+};
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-190) AI STATE: the Iran AI's attack flags and counters (skirmish names carry the player's
+// start index), its main tanks inside its outer perimeter, and per team: units / of them in the outer perimeter / state
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::writeAIState()
+{
+	if( m_iran == nullptr || m_events == nullptr || TheScriptEngine == nullptr )
+		return;
+	const Int q = m_iran->getMpStartIndex();
+	AsciiString line = "AI STATE";
+	static const char *const COUNTERS[] = { "_ATTACK_WAVE", "_ESCALATION", "_IRAN_MASS_FALLBACK", "_IRAN_PUSH_T",
+		"_IRAN_ALERT_HOLD", "_IRAN_ALERT_CAP_T" };
+	for( Int c = 0; c < (Int)ARRAY_SIZE( COUNTERS ); ++c )
+	{
+		AsciiString name, item;
+		name.format( "%s%d", COUNTERS[c], q );
+		const TCounter *counter = TheScriptEngine->getCounter( name );
+		if( counter == nullptr )
+			item.format( " %s=-", COUNTERS[c] );
+		else if( counter->isCountdownTimer )
+			item.format( " %s=%.0fs", COUNTERS[c], (Real)counter->value / LOGICFRAMES_PER_SECOND );
+		else
+			item.format( " %s=%d", COUNTERS[c], counter->value );
+		line.concat( item );
+	}
+	static const char *const FLAGS[] = { "_LAUNCH_ATTACK", "_IRAN_PUSH", "_INVASION_ALERT", "_INVASION_ALERT_RESPONSE",
+		"_IRAN_ENEMY_GLA" };
+	for( Int f = 0; f < (Int)ARRAY_SIZE( FLAGS ); ++f )
+	{
+		AsciiString name, item;
+		name.format( "%s%d", FLAGS[f], q );
+		const TFlag *flag = TheScriptEngine->getFlagByName( name );
+		item.format( " %s=%s", FLAGS[f], flag == nullptr ? "-" : flag->value ? "1" : "0" );
+		line.concat( item );
+	}
+	AsciiString outerName;
+	outerName.format( "OuterPerimeter%d", q + 1 );
+	PolygonTrigger *outer = TheTerrainLogic->getTriggerAreaByName( outerName );
+	std::map<AsciiString, AIStateTeam> teams;
+	Int tanks = 0, tanksOuter = 0;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->getControllingPlayer() != m_iran || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_STRUCTURE )
+			|| obj->isKindOf( KINDOF_PROJECTILE ) || obj->getAI() == nullptr )
+			continue;
+		ICoord3D pos;
+		pos.x = REAL_TO_INT( obj->getPosition()->x );
+		pos.y = REAL_TO_INT( obj->getPosition()->y );
+		pos.z = REAL_TO_INT( obj->getPosition()->z );
+		const Bool inOuter = outer != nullptr && outer->pointInTrigger( pos );
+		const AsciiString &tmpl = obj->getTemplate()->getName();
+		if( tmpl == "IranVehicleKarrar" || tmpl == "IranVehicleZolfaghar" )
+		{
+			++tanks;
+			tanksOuter += inOuter ? 1 : 0;
+		}
+		Team *team = obj->getTeam();
+		AsciiString teamName = team ? team->getName() : AsciiString( "?" );
+		AIStateTeam &info = teams[teamName];
+		if( info.units == 0 && team )
+			info.state = team->getState();
+		++info.units;
+		info.inOuter += inOuter ? 1 : 0;
+	}
+	AsciiString item;
+	item.format( " tanks=%d inOuter=%d (%s)", tanks, tanksOuter, outer ? outerName.str() : "no outer perimeter" );
+	line.concat( item );
+	event( "%s", line.str() );
+	AsciiString teamLine = "AI TEAMS";
+	for( std::map<AsciiString, AIStateTeam>::const_iterator it = teams.begin(); it != teams.end(); ++it )
+	{
+		AsciiString t;
+		t.format( " | %s %d/%d%s%s", it->first.str(), it->second.units, it->second.inOuter,
+			it->second.state.isEmpty() ? "" : " ", it->second.state.str() );
+		if( teamLine.getLength() + t.getLength() > 1000 )
+		{
+			event( "%s", teamLine.str() );
+			teamLine = "AI TEAMS";
+		}
+		teamLine.concat( t );
+	}
+	event( "%s", teamLine.str() );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1603,6 +1781,9 @@ void HypersonicScenario::updateTeamBattle( Int frame )
 		writeBattleLine();
 		writeProduction();
 	}
+	const Int aiStateFrames = m_aiStateFrames < 0 ? 30 * LOGICFRAMES_PER_SECOND : m_aiStateFrames;
+	if( aiStateFrames > 0 && frame > 0 && frame % aiStateFrames == 0 )
+		writeAIHelp();	// Hypersonic (2026-10-20)
 	if( frame <= 1 )
 		return;
 

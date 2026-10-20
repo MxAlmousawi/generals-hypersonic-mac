@@ -47,6 +47,7 @@ static const Real DESCENT_DEADBAND = 10.0f;
 static const Real PULL_UP_RATE_FACTOR = 3.0f;
 // a culled or finished engine sound is started again this often while flying
 static const UnsignedInt ENGINE_SOUND_RETRY_FRAMES = LOGICFRAMES_PER_SECOND;
+static const UnsignedInt ENGINE_SOUND_CROSSFADE_MS = 250;	// Hypersonic @feature (D-186) cruise -> dive sound
 // steepest climb the planner asks for
 static const Real MAX_CLIMB_ANGLE = PI / 3.0f;
 // altitude hold: the drone aims at the cruise height this many frames of flight ahead (smooth level-off)
@@ -213,7 +214,11 @@ void CruiseFlightUpdate::startEngineSound()
 	{
 		if( m_engineLoop.getEventName() == wanted.getEventName() && m_engineLoop.isCurrentlyPlaying() )
 			return;
-		TheAudio->killAudioEventImmediately( m_engineLoop.getPlayingHandle() );
+		// Hypersonic @feature (D-186): the cruise loop fades out under the starting dive sound (a cross-fade, no gap)
+		if( m_engineLoop.getEventName() != wanted.getEventName() && m_engineLoop.isCurrentlyPlaying() )
+			TheAudio->fadeOutAudioEvent( m_engineLoop.getPlayingHandle(), ENGINE_SOUND_CROSSFADE_MS );
+		else
+			TheAudio->killAudioEventImmediately( m_engineLoop.getPlayingHandle() );
 	}
 	m_engineLoop = wanted;
 	m_engineLoop.setObjectID( getObject()->getID() );

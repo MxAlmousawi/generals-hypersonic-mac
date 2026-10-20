@@ -93,6 +93,12 @@ public:
 	/// silo gate out on its sortie): fills up to 'max' target IDs and munition types, returns how many.
 	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const { return nullptr; }
 	virtual Int getPendingLaunches( ObjectID *targets, Coord3D *positions, const ThingTemplate **munitions, Int max ) const { return 0; }
+
+	/// Hypersonic @feature (D-189) Iran AI strike doctrine: the next launchMunition call starts its sortie this many
+	/// frames late (the launcher waits at its exit first), so a later missile of a salvo lands after the earlier ones
+	/// (a GLA rebuild hole exists only once its building is dead). Used once, then back to 0. Launcher kinds without
+	/// sorties ignore it.
+	virtual void setNextLaunchDelay( UnsignedInt /*frames*/ ) {}
 };
 
 //-------------------------------------------------------------------------------------------------

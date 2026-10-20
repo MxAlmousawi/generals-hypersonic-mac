@@ -99,6 +99,7 @@ public:
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) override {}
 	virtual void projectileNowJammed() override {}
 	virtual void projectileSetFlightFrames(UnsignedInt frames) override;	///< Hypersonic @feature (D-062)
+	virtual void projectileSetStartVerticalSpeed(Real vz) override;			///< Hypersonic @feature (D-162)
 
 protected:
 
@@ -117,6 +118,7 @@ private:
 	Real									m_flightPathSpeed;				///< flight path speed (in case we must regen it)
 	Int										m_flightPathSegments;			///< number of segments in the flightpath (in case we must regen it)
 	Int										m_currentFlightPathStep;	///< Our current index in the flight path vector.  Quicker than popping off.
+	Real									m_ballisticStartVZ;				///< Hypersonic @feature (D-162) BallisticDrop: vertical speed at the start (dist/frame)
 	WeaponBonusConditionFlags		m_extraBonusFlags;
 
   Bool                  m_hasDetonated;           ///<

@@ -29,6 +29,7 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameClient/Drawable.h"
 #include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -107,6 +108,7 @@ void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "CookOffChance",					INI::parsePercentToReal,				nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_cookOffChance ) },					// Hypersonic @feature D-142
 		{ "TargetRevealObject",			INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealName ) },				// Hypersonic @feature D-143
 		{ "TargetRevealLinger",			INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealLingerFrames ) },	// Hypersonic @feature D-143
+		{ "SiteCoverSubObject",			INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_siteCoverSubObject ) },			// Hypersonic @feature D-199
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -144,10 +146,13 @@ MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData
 	empty.m_targetPos.zero();
 	for( Int s = 0; s < data->m_siteCount; ++s )
 		m_sites.push_back( empty );
+	m_siteCoverHidden.assign( m_sites.size(), -1 );	// Hypersonic @feature D-199
+	m_siteSortieFrame.assign( m_sites.size(), 0 );
 
 	m_nextLaunchFrame = 0;
 	m_nextRestockFrame = 0;
 	m_restockIndex = 0;
+	m_nextLaunchDelay = 0;	// Hypersonic @feature D-189
 
 	// nothing to do until a purchase completes (addMunition wakes us); a computer owner restocks from update
 	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
@@ -381,6 +386,9 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 	Object *facility = getObject();
 	Player *player = facility->getControllingPlayer();
 	Int index = findMunitionIndex( munition );
+	// Hypersonic @feature D-189: the delay applies to this call only, whether or not it launches
+	const UnsignedInt delay = m_nextLaunchDelay;
+	m_nextLaunchDelay = 0;
 	if( player == nullptr || index < 0 || pos == nullptr || facility->isEffectivelyDead() )
 		return FALSE;
 	if( m_nextLaunchFrame > TheGameLogic->getFrame() )
@@ -422,6 +430,12 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 	site.m_targetPos = *pos;
 	placeLauncher( launcher, best, 0.0f );
 	startPhase( site, PHASE_EXIT );
+	site.m_framesLeft += delay;	// Hypersonic @feature D-189: waits at the exit first (getLauncherFraction stays 0)
+	// Hypersonic @feature (D-199): the gate object starts closed and replaces the facility's own closed gate once it draws
+	if( m_siteSortieFrame.size() != m_sites.size() )
+		m_siteSortieFrame.assign( m_sites.size(), 0 );
+	m_siteSortieFrame[best] = TheGameLogic->getFrame();
+	updateGateLook( site, launcher );
 
 	m_nextLaunchFrame = TheGameLogic->getFrame() + getMissileLaunchSiteUpdateModuleData()->m_launchGapFrames;
 	setWakeFrame( facility, UPDATE_SLEEP_NONE );
@@ -561,10 +575,72 @@ Real MissileLaunchSiteUpdate::getLauncherFraction( const Site &site ) const
 {
 	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
 	if( site.m_phase == PHASE_EXIT )
+	{
+		// Hypersonic @feature D-189: a delayed sortie (more frames left than the drive) waits at the exit
+		if( site.m_framesLeft > data->m_exitFrames )
+			return 0.0f;
 		return data->m_exitFrames > 0 ? 1.0f - (Real)site.m_framesLeft / (Real)data->m_exitFrames : 1.0f;
+	}
 	if( site.m_phase == PHASE_RETURN )
 		return data->m_returnFrames > 0 ? (Real)site.m_framesLeft / (Real)data->m_returnFrames : 0.0f;
 	return 1.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature silo gate look (Generals Hypersonic D-199): a silo gate object (no pad) is created closed; it
+// shows DOOR_1_OPENING from the moment its gate starts to open (after a D-189 delay) through the launch, and
+// DOOR_1_CLOSING while it closes (its draw module animates both). TELs are left alone.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::updateGateLook( const Site &site, Object *launcher ) const
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	const Drawable *draw = launcher != nullptr ? launcher->getDrawable() : nullptr;
+	if( draw == nullptr || data->m_padBone.isNotEmpty() )
+		return;
+	const Bool closing = site.m_phase == PHASE_RETURN;
+	const Bool opening = !closing && !( site.m_phase == PHASE_EXIT && site.m_framesLeft > data->m_exitFrames );
+	const ModelConditionFlags &flags = draw->getModelConditionFlags();
+	if( flags.test( MODELCONDITION_DOOR_1_OPENING ) == opening && flags.test( MODELCONDITION_DOOR_1_CLOSING ) == closing )
+		return;
+	ModelConditionFlags clr, set;
+	if( opening ) set.set( MODELCONDITION_DOOR_1_OPENING ); else clr.set( MODELCONDITION_DOOR_1_OPENING );
+	if( closing ) set.set( MODELCONDITION_DOOR_1_CLOSING ); else clr.set( MODELCONDITION_DOOR_1_CLOSING );
+	launcher->clearAndSetModelConditionFlags( clr, set );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature silo covers (Generals Hypersonic D-199): the facility model carries each silo's closed gate as
+// sub-object <SiteCoverSubObject><NN>; it is hidden while that site's gate object stands in for it (sortie) and while
+// a destroyed gate is rebuilt (regenerating: the shaft stays open). Drawing only; applied when it changes. A new gate
+// object is first drawn a frame after it is created, so the cover stays until then (hiding it at once showed the open
+// shaft for one frame: the owner's "black flash" on the gate); for that frame both identical gates are drawn.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::updateSiteCovers()
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Drawable *draw = getObject()->getDrawable();
+	if( data->m_siteCoverSubObject.isEmpty() || draw == nullptr )
+		return;
+	if( m_siteCoverHidden.size() != m_sites.size() )
+		m_siteCoverHidden.assign( m_sites.size(), -1 );
+	if( m_siteSortieFrame.size() != m_sites.size() )
+		m_siteSortieFrame.assign( m_sites.size(), 0 );
+	const UnsignedInt now = TheGameLogic->getFrame();
+	Bool changed = FALSE;
+	AsciiString name;
+	for( Int s = 0; s < (Int)m_sites.size(); ++s )
+	{
+		const Bool out = m_sites[s].m_state == SITE_SORTIE && now >= m_siteSortieFrame[s] + 2;
+		const Int hidden = ( out || m_sites[s].m_state == SITE_REGENERATING ) ? 1 : 0;
+		if( m_siteCoverHidden[s] == hidden )
+			continue;
+		m_siteCoverHidden[s] = hidden;
+		name.format( "%s%02d", data->m_siteCoverSubObject.str(), s + 1 );
+		draw->showSubObject( name, hidden == 0 );
+		changed = TRUE;
+	}
+	if( changed )
+		draw->updateSubObjects();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -623,6 +699,7 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 
 	// where the launcher stands during this phase
 	placeLauncher( launcher, index, getLauncherFraction( site ) );
+	updateGateLook( site, launcher );	// Hypersonic @feature (D-199)
 
 	if( site.m_framesLeft > 0 )
 		return;
@@ -742,21 +819,25 @@ void MissileLaunchSiteUpdate::restockForComputer()
 	const ThingTemplate *kheibar = TheThingFactory->findTemplate( "IranMissileKheibarShekan" );
 	const ThingTemplate *fateh = TheThingFactory->findTemplate( "IranMissileFateh110" );
 	const ThingTemplate *fattah = TheThingFactory->findTemplate( "IranMissileFattah" );
+	// Hypersonic @feature (D-189) strike doctrine: every bay and silo stays loaded (Kheibar Shekan, with one Fateh-110
+	// in the TEL rotation: the cheap second missile of a GLA rebuild-hole salvo), no "killable target" probe; the
+	// D-122 probes and the single Fattah only with the harness flag MunitionPicker = D122.
+	const Bool probe = TheHypersonicScenario != nullptr && TheHypersonicScenario->isD122MunitionPicker();
 	const Bool tel = findMunitionIndex( kheibar ) >= 0;
 	const ThingTemplate *buy = tel ? kheibar : fattah;
 	Int ownedFateh = getStoredCount( fateh );
 	for( std::vector<Site>::const_iterator cheapStock = m_sites.begin(); cheapStock != m_sites.end(); ++cheapStock )
 		if( fateh != 0 && cheapStock->m_munition != 0 && fateh->isEquivalentTo( cheapStock->m_munition ) ) ++ownedFateh;
 	if( tel && m_restockIndex == 3 && fateh != 0 && ownedFateh == 0
-		&& iranComputerMunitionHasTarget( facility, fateh, 1 ) )
+		&& ( !probe || iranComputerMunitionHasTarget( facility, fateh, 1 ) ) )
 		buy = fateh;
 	if( buy == 0 || findMunitionIndex( buy ) < 0 )
 		return;
-	// Loading and not-yet-fired sorties are paid stock too. Do not refill the second Fattah silo.
+	// Loading and not-yet-fired sorties are paid stock too. D-122: do not refill the second Fattah silo (D-189: both).
 	Int owned = getStoredCount( buy );
 	for( std::vector<Site>::const_iterator stock = m_sites.begin(); stock != m_sites.end(); ++stock )
 		if( stock->m_munition != 0 && buy->isEquivalentTo( stock->m_munition ) ) ++owned;
-	if( !tel && owned >= 1 )
+	if( !tel && owned >= ( probe ? 1 : (Int)m_sites.size() ) )
 		return;
 	Int prospective = tel ? 4 : 1;
 	if( tel )
@@ -766,7 +847,7 @@ void MissileLaunchSiteUpdate::restockForComputer()
 		for( std::vector<const ThingTemplate*>::const_iterator stored = m_magazine.begin(); stored != m_magazine.end(); ++stored )
 			if( !buy->isEquivalentTo( *stored ) ) --prospective;
 	}
-	if( prospective < 1 || !iranComputerMunitionHasTarget( facility, buy, prospective ) )
+	if( prospective < 1 || ( probe && !iranComputerMunitionHasTarget( facility, buy, prospective ) ) )
 		return; // no worthwhile lethal salvo even with the bays stocked: keep army money
 	if( (Int)player->getMoney()->countMoney() < buy->calcCostToBuild( player ) + data->m_computerRestockReserve + ( tel ? 0 : 2000 ) )
 		return;
@@ -793,6 +874,7 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 	if( obj->testStatus( OBJECT_STATUS_SOLD ) )
 	{
 		killOutsideLaunchers( TRUE );
+		updateSiteCovers();	// Hypersonic @feature (D-199) the gate it killed: close the shaft again while it is sold
 		return UPDATE_SLEEP_FOREVER;
 	}
 
@@ -839,6 +921,7 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 				break;
 		}
 	}
+	updateSiteCovers();	// Hypersonic @feature (D-199)
 
 	if( busy || !m_magazine.empty() )
 		return UPDATE_SLEEP_NONE;
@@ -1013,5 +1096,9 @@ void MissileLaunchSiteUpdate::loadPostProcess()
 
 	// extend base class
 	UpdateModule::loadPostProcess();
+
+	// Hypersonic @feature (D-199): the drawable restores its own sub-object visibility; re-apply ours on the next update
+	m_siteCoverHidden.assign( m_sites.size(), -1 );
+	m_siteSortieFrame.assign( m_sites.size(), 0 );
 
 }

@@ -62,11 +62,13 @@ public:
 	// Hypersonic @feature (D-110) strike log: each AI munition launch at an object and whether that object dies within
 	// STRIKE_OUTCOME_SECONDS (events.txt). MunitionPicker = Legacy runs the D-078 target choice for comparison.
 	Bool isLegacyMunitionPicker() const { return m_legacyMunitionPicker; }
+	Bool isD122MunitionPicker() const { return m_d122MunitionPicker; }	///< Hypersonic @feature (D-189) MunitionPicker = D122
 	void noteMunitionLaunch( const char *power, const Object *target );
 
 	// Hypersonic @feature (D-126) IranTeamTarget = Legacy: the Iran AIs choose their enemy and approach path the stock way
 	// (comparison runs). noteAI writes an AI line to events.txt; sideLabel names a player as the battle files do.
 	Bool isLegacyIranTeamTarget() const { return m_legacyIranTeamTarget; }
+	Bool isStockTeamUnits() const { return m_stockTeamUnits; }	///< Hypersonic @feature (D-189 optional units) IranTeamUnits = Stock
 	void noteAI( const char *format, ... );
 
 	// Hypersonic @feature (D-148 test) every cook-off roll of a munition (D-142: a death module's "<weapon> None" pick, or
@@ -167,6 +169,8 @@ private:
 	// completed, and how busy each kind of production building was (sampled once a game second)
 	void sampleProduction();
 	void writeProduction();
+	void writeAIState();	///< Hypersonic @feature (D-190) AIState = <seconds>: Iran AI flags, counters, teams (events.txt)
+	void writeAIHelp();	///< Hypersonic (2026-10-20) AI HELP: each Iran AI's ally-help flags and helping units (events.txt)
 
 	AsciiString									m_scenarioFile;
 	AsciiString									m_outputDir;
@@ -185,7 +189,10 @@ private:
 	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
 	FILE*												m_battle;						///< battle.csv
 	Bool												m_legacyMunitionPicker;	///< Hypersonic @feature (D-110) MunitionPicker = Legacy
+	Bool												m_d122MunitionPicker;		///< Hypersonic @feature (D-189) MunitionPicker = D122
 	Bool												m_legacyIranTeamTarget;	///< Hypersonic @feature (D-126) IranTeamTarget = Legacy
+	Bool												m_stockTeamUnits;		///< Hypersonic @feature (D-189 optional units) IranTeamUnits = Stock
+	Int													m_aiStateFrames;		///< Hypersonic @feature (D-190) AIState: AI STATE line every n frames (0: off)
 	std::vector<StrikeRecord>		m_strikes;					///< Hypersonic @feature (D-110)
 	UnsignedInt									m_battleStartMs;		///< timeGetTime() at the first logic frame (real time of the game)
 	// Hypersonic @feature (D-112) production log

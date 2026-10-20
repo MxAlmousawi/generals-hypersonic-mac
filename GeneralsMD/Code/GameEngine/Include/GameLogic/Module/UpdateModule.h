@@ -266,6 +266,9 @@ public:
 	/// Hypersonic @feature split warhead (D-062): after the launch, fly the path in exactly this many frames (a cluster
 	/// weapon times its warheads' landings). Projectiles without a fixed path ignore it.
 	virtual void projectileSetFlightFrames(UnsignedInt frames) {}
+	/// Hypersonic @feature one-by-one release (D-162): after the launch, leave with this vertical speed (dist/frame; the
+	/// carrier's), so a warhead released from a diving missile does not start level. Projectiles without a fixed path ignore it.
+	virtual void projectileSetStartVerticalSpeed(Real vz) {}
 };
 
 //-------------------------------------------------------------------------------------------------

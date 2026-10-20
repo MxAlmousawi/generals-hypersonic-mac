@@ -30,6 +30,9 @@
 //         * Silo gates (no PadBone): the gate object appears at the bone while the gate is open (ExitTime), the
 //           missile fires after LaunchTime and the gate closes (ReturnTime). The gate object can be shot only
 //           then; killing it loses the missile and the silo needs RegenerateTime.
+//           Hypersonic @feature (D-199): the gate object shows DOOR_1_OPENING while its gate opens (after any D-189
+//           delay) and stays open, DOOR_1_CLOSING while it closes; SiteCoverSubObject = <prefix> names the facility's
+//           own closed gate meshes (<prefix>01..), hidden while the gate object is out or the silo regenerates.
 //
 //         Purchases come from the facility's ProductionUpdate (MunitionMagazineInterface, as the drone magazine),
 //         launches from MunitionLaunchPower. LaunchGap is the facility-wide minimum time between two launches of
@@ -89,6 +92,7 @@ public:
 	UnsignedInt									m_regenerateFrames;		///< a lost TEL / gate is replaced after this
 	UnsignedInt									m_launchGapFrames;		///< facility-wide minimum time between launches
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
+	AsciiString									m_siteCoverSubObject;	///< Hypersonic @feature D-199: facility sub-object prefix (01..) hidden while a silo's gate object is out
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -129,6 +133,7 @@ public:
 	virtual UnsignedInt getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const override;
 	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const override;	///< Hypersonic @feature D-110
 	virtual Int getPendingLaunches( ObjectID *targets, Coord3D *positions, const ThingTemplate **munitions, Int max ) const;	///< Hypersonic @feature D-110
+	virtual void setNextLaunchDelay( UnsignedInt frames ) override { m_nextLaunchDelay = frames; }	///< Hypersonic @feature D-189
 
 private:
 
@@ -175,6 +180,8 @@ private:
 	Real getLauncherFraction( const Site &site ) const;	///< where placeLauncher puts it this phase (exit 0 .. pad 1)
 	void cookOff( const ThingTemplate *munition, const Coord3D *pos );	///< Hypersonic @feature D-142
 	void startTargetReveal( ObjectID projectileID, const Coord3D *aim );	///< Hypersonic @feature D-143
+	void updateGateLook( const Site &site, Object *launcher ) const;	///< Hypersonic @feature D-199
+	void updateSiteCovers();	///< Hypersonic @feature D-199
 	void xferState( Xfer *xfer );
 
 	std::vector<const ThingTemplate*>	m_munitions;	///< resolved m_munitionNames
@@ -185,4 +192,7 @@ private:
 	UnsignedInt												m_nextLaunchFrame;	///< the facility-wide launch gap ends here
 	UnsignedInt												m_nextRestockFrame;	///< computer restock: next check
 	Int																m_restockIndex;			///< computer restock: next munition to buy
+	UnsignedInt												m_nextLaunchDelay;	///< Hypersonic @feature D-189: extra exit wait of the next launch (transient: set and used in one call)
+	std::vector<Int>									m_siteCoverHidden;	///< Hypersonic @feature D-199: cover shown (0) / hidden (1) / not applied yet (-1); drawing only, not saved
+	std::vector<UnsignedInt>					m_siteSortieFrame;	///< Hypersonic @feature D-199: frame each site's gate object was created (drawing only, not saved; 0 after a load)
 };

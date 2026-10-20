@@ -38,6 +38,7 @@
 
 enum ParticleSystemID CPP_11(: Int);
 class FXList;
+class ObjectCreationList;
 
 
 //-------------------------------------------------------------------------------------------------
@@ -79,10 +80,18 @@ public:
 	Real						m_ballisticLiftOffSpeed;
 	const FXList*		m_ballisticDiveFX;
 	UnsignedInt			m_ballisticDiveFXInterval;
+	// Hypersonic @feature booster drop (Generals Hypersonic D-182): created once at the missile when its dive starts
+	// (FREEFALL), e.g. the spent booster falling away from the warhead. None = nothing.
+	const ObjectCreationList*	m_ballisticDiveOCL;
 	// Hypersonic @feature split warhead (Generals Hypersonic D-062): past the apex, once the missile is at most this high
 	// above its aim point, it detonates in the air with its weapon aimed at the aim point (a cluster weapon releases its
 	// warheads from here). More than the apex height = at the apex. 0 = it detonates on the aim point.
 	Real						m_ballisticAirburstHeight;
+	// Hypersonic @feature straighter dive (Generals Hypersonic D-197): past the apex the descending half of the arc is a
+	// quadratic Bezier, level at the apex, that bows at most this fraction of the drop (vertically) above the straight
+	// line from the apex to the aim point. 25% = the D-060 half-parabola (default, every other missile unchanged); less =
+	// straighter, steering down soon after the apex (the Bezier's control point lies 2 x this along the way).
+	Real						m_ballisticDiveBulge;
 	// Hypersonic @feature dive sound (Generals Hypersonic D-063): a sound attached to the missile from the start of its
 	// dive (FREEFALL) to its detonation or removal, one per missile; while it is set the drawable's ambient sound (the
 	// flight loop) is switched off in the dive. Empty = none.
@@ -209,8 +218,18 @@ private:
 	AudioEventRTS					m_diveSound;							///< Hypersonic @feature (D-063) client audio only, not saved (restarted while diving)
 	ObjectID							m_targetRevealID;					///< Hypersonic @feature (D-143) reveal object at the aim point (INVALID_ID: none)
 	UnsignedInt						m_targetRevealLinger;			///< Hypersonic @feature (D-143) frames it stays after this missile is gone
+	// Hypersonic @feature one-by-one release (D-162), a weapon with ClusterReleaseInterval: see updateClusterRelease
+	Int										m_releaseCount;						///< warheads released so far (-1: not planned yet)
+	UnsignedInt						m_releaseStartFrame;			///< frame of the first release
+	UnsignedInt						m_releaseImpactFrame;			///< frame this missile lands on its aim point
+	Real									m_releaseInterval;				///< frames between releases
+	Real									m_releaseSpeedFactor;			///< top speed factor while releasing (1 = none)
+	Real									m_releaseTurn;						///< random turn of the warheads' ring
+	Bool									m_diveOCLDone;						///< Hypersonic @feature (D-182) BallisticDiveOCL already created
 
 	void endTargetReveal();												///< Hypersonic @feature (D-143)
+	void updateClusterRelease();									///< Hypersonic @feature one-by-one release (D-162)
+	void releaseClusterWarhead();									///< Hypersonic @feature (D-162) the next warhead
 
 	void doPrelaunchState();
 	void doLaunchState();
@@ -227,6 +246,7 @@ private:
 	void getBallisticArcPoint(Real progress, Coord3D *pos, Vector3 *tangent) const;
 	Real advanceBallisticArc(Real progress, Real dist) const;
 	void getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) const;
+	Real getBallisticArcSlope(Real progress, Real kUp, Real kDown, Real uApex) const;	///< dz/du of the arc (D-197)
 	void updateBallisticDive();										///< Hypersonic @feature realistic flight (D-060)
 	void keepDiveSoundPlaying();										///< Hypersonic @feature dive sound (D-063, D-161)
 	void stopBallisticDiveSound();										///< Hypersonic @feature dive sound (D-063)

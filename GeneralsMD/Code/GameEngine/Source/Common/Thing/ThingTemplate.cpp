@@ -984,6 +984,19 @@ void ThingTemplate::parseMaxSimultaneous(INI *ini, void *instance, void *store, 
   {
     myTemplate->m_maxSimultaneousDeterminedBySuperweaponRestriction = true;
     *(UnsignedShort *)store = 0;
+    // Hypersonic @feature (D-177) optional count allowed while superweapons are limited, e.g.
+    // "DeterminedBySuperweaponRestriction 2"; without it the stock limit of the restriction applies
+    const char *countToken = ini->getNextTokenOrNull();
+    if (countToken)
+    {
+      Int value = INI::scanInt(countToken);
+      if (value < 1 || value > 65535)
+      {
+        DEBUG_CRASH(("Bad value parseMaxSimultaneous"));
+        throw ERROR_BUG;
+      }
+      *(UnsignedShort *)store = (UnsignedShort)value;
+    }
   }
   else
   {
@@ -1482,7 +1495,11 @@ UnsignedInt ThingTemplate::getMaxSimultaneousOfType() const
 {
   if ( m_maxSimultaneousDeterminedBySuperweaponRestriction && TheGameLogic )
   {
-    return TheGameLogic->getSuperweaponRestriction();
+    UnsignedInt restriction = TheGameLogic->getSuperweaponRestriction();
+    // Hypersonic @feature (D-177) a template's own count replaces the restriction's limit (0 = unlimited stays)
+    if ( restriction != 0 && m_maxSimultaneousOfType != 0 )
+      return m_maxSimultaneousOfType;
+    return restriction;
   }
 
   return m_maxSimultaneousOfType;

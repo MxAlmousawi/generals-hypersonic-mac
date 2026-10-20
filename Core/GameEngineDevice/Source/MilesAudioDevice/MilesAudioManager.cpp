@@ -39,6 +39,7 @@
 /*---------------------------------------------------------------------------*/
 
 #include <dsound.h>
+#include <mmsystem.h>	// Hypersonic (D-186): timeGetTime for fadeOutAudioEvent
 #include "Lib/BaseType.h"
 #include "MilesAudioDevice/MilesAudioManager.h"
 
@@ -994,6 +995,65 @@ void MilesAudioManager::killAudioEventImmediately( AudioHandle audioEvent )
 			return;
 		}
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-186): fade a playing 2D or 3D sound out over `milliseconds`, then stop it (processPlayingList
+// lowers its volume each update; a 3D sound keeps following its object). Still a pending request, a stream, or 0 ms:
+// stopped at once as killAudioEventImmediately.
+void MilesAudioManager::fadeOutAudioEvent( AudioHandle audioEvent, UnsignedInt milliseconds )
+{
+	if( milliseconds > 0 )
+	{
+		std::list<PlayingAudio *>::iterator it;
+		for( it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); it++ )
+		{
+			PlayingAudio *playing = (*it);
+			if( playing->m_audioEventRTS->getPlayingHandle() == audioEvent )
+			{
+				if( playing->m_fadeOutMs == 0 )
+				{
+					playing->m_fadeOutStartMs = timeGetTime();
+					playing->m_fadeOutMs = milliseconds;
+				}
+				return;
+			}
+		}
+		for( it = m_playingSounds.begin(); it != m_playingSounds.end(); it++ )
+		{
+			PlayingAudio *playing = (*it);
+			if( playing->m_audioEventRTS->getPlayingHandle() == audioEvent )
+			{
+				if( playing->m_fadeOutMs == 0 )
+				{
+					playing->m_fadeOutStartMs = timeGetTime();
+					playing->m_fadeOutMs = milliseconds;
+				}
+				return;
+			}
+		}
+	}
+	killAudioEventImmediately( audioEvent );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-186): the volume of a sound fading out (fadeOutAudioEvent); TRUE once it has been stopped.
+Bool MilesAudioManager::updateFadeOut( PlayingAudio *playing )
+{
+	if( playing->m_fadeOutMs == 0 )
+		return FALSE;
+	const UnsignedInt elapsed = timeGetTime() - playing->m_fadeOutStartMs;
+	if( elapsed >= playing->m_fadeOutMs )
+	{
+		stopPlayingAudio( playing );
+		return TRUE;
+	}
+	const Real volume = getEffectiveVolume( playing->m_audioEventRTS.Peek() ) * ( 1.0f - (Real)elapsed / (Real)playing->m_fadeOutMs );
+	if( playing->m_type == PAT_3DSample )
+		AIL_set_3D_sample_volume( playing->m_3DSample, volume );
+	else if( playing->m_type == PAT_Sample )
+		AIL_set_sample_volume_pan( playing->m_sample, volume, 0.5f );
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2319,6 +2379,8 @@ void MilesAudioManager::processPlayingList()
 		{
 			adjustPlayingVolume(playing);
 		}
+
+		updateFadeOut(playing);	// Hypersonic @feature (D-186)
 	}
 
 	for (it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); ++it) {
@@ -2338,6 +2400,9 @@ void MilesAudioManager::processPlayingList()
 		{
 			adjustPlayingVolume(playing);
 		}
+
+		if (updateFadeOut(playing))	// Hypersonic @feature (D-186): faded out and stopped
+			continue;
 
 		const Coord3D *pos = getCurrentPositionFromEvent(playing->m_audioEventRTS.Peek());
 		if (pos)

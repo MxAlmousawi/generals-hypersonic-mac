@@ -23,7 +23,9 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/Player.h"
 #include "Common/RandomValue.h"
+#include "Common/Upgrade.h"
 #include "Common/Xfer.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/HitChanceBehavior.h"
@@ -39,6 +41,8 @@ HitChanceBehaviorModuleData::HitChanceBehaviorModuleData()
 	m_immuneToPointDefense = FALSE;
 	m_laserHitChance = -1.0f;
 	m_upgradedLaserHitChance = -1.0f;
+	m_secondUpgradedHitChance = -1.0f;
+	m_secondUpgradedLaserHitChance = -1.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -56,10 +60,46 @@ void HitChanceBehaviorModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "ImmuneToPointDefense",	INI::parseBool,						nullptr, offsetof( HitChanceBehaviorModuleData, m_immuneToPointDefense ) },
 		{ "LaserHitChance",				INI::parsePercentToReal,	nullptr, offsetof( HitChanceBehaviorModuleData, m_laserHitChance ) },
 		{ "UpgradedLaserHitChance",	INI::parsePercentToReal,	nullptr, offsetof( HitChanceBehaviorModuleData, m_upgradedLaserHitChance ) },
+		{ "SecondUpgrade",				INI::parseAsciiString,		nullptr, offsetof( HitChanceBehaviorModuleData, m_secondUpgrade ) },	// Hypersonic (D-196)
+		{ "SecondUpgradedHitChance",	INI::parsePercentToReal,	nullptr, offsetof( HitChanceBehaviorModuleData, m_secondUpgradedHitChance ) },
+		{ "SecondUpgradedLaserHitChance",	INI::parsePercentToReal,	nullptr, offsetof( HitChanceBehaviorModuleData, m_secondUpgradedLaserHitChance ) },
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
 	p.add(dataFieldParse);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-196) Countermeasures I (the TriggeredBy upgrade) and II (SecondUpgrade): each level has its
+// own chance; a level that leaves a chance negative falls back to the level below.
+//-------------------------------------------------------------------------------------------------
+Real HitChanceBehaviorModuleData::getChance( Bool pointDefenseLaser, Bool upgraded, Bool secondUpgraded ) const
+{
+	// D-059: a Point Defense Laser shot (weapon InterceptorClass = LASER) rolls its own chance when the object defines one
+	if( pointDefenseLaser && m_laserHitChance >= 0.0f )
+	{
+		if( secondUpgraded && m_secondUpgradedLaserHitChance >= 0.0f )
+			return m_secondUpgradedLaserHitChance;
+		if( ( upgraded || secondUpgraded ) && m_upgradedLaserHitChance >= 0.0f )
+			return m_upgradedLaserHitChance;
+		return m_laserHitChance;
+	}
+
+	if( secondUpgraded && m_secondUpgradedHitChance >= 0.0f )
+		return m_secondUpgradedHitChance;
+	if( ( upgraded || secondUpgraded ) && m_upgradedHitChance >= 0.0f )
+		return m_upgradedHitChance;
+	return m_hitChance;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Bool HitChanceBehaviorModuleData::hasSecondUpgrade( const Player *player ) const
+{
+	if( player == nullptr || m_secondUpgrade.isEmpty() )
+		return FALSE;
+	const UpgradeTemplate *upgrade = TheUpgradeCenter->findUpgrade( m_secondUpgrade );
+	return upgrade != nullptr && player->hasUpgradeComplete( upgrade );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -116,25 +156,16 @@ Real HitChanceBehavior::getHitChance( Bool pointDefenseLaser ) const
 {
 	const HitChanceBehaviorModuleData *data = getHitChanceBehaviorModuleData();
 
-	// Hypersonic @feature (D-059) a Point Defense Laser shot (weapon InterceptorClass = LASER) rolls its own chance
-	// when the object defines one; Countermeasures (the TriggeredBy upgrade) applies as for the normal chance.
-	if( pointDefenseLaser && data->m_laserHitChance >= 0.0f )
-	{
-		if( isAlreadyUpgraded() && data->m_upgradedLaserHitChance >= 0.0f )
-			return data->m_upgradedLaserHitChance;
-		return data->m_laserHitChance;
-	}
-
-	if( isAlreadyUpgraded() && data->m_upgradedHitChance >= 0.0f )
-		return data->m_upgradedHitChance;
-	return data->m_hitChance;
+	// Hypersonic @feature (D-059) a Point Defense Laser shot rolls its own chance when the object defines one;
+	// Countermeasures I (the TriggeredBy upgrade) and II (D-196, SecondUpgrade of the owner) apply to both chances.
+	return data->getChance( pointDefenseLaser, isAlreadyUpgraded(), data->hasSecondUpgrade( getObject()->getControllingPlayer() ) );
 }
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Bool HitChanceBehavior::rollHit( Bool pointDefenseLaser ) const
+Bool HitChanceBehavior::rollHit( Bool pointDefenseLaser, Real chanceScale ) const
 {
-	const Real chance = getHitChance( pointDefenseLaser );
+	const Real chance = getHitChance( pointDefenseLaser ) * chanceScale;
 	if( chance >= 1.0f )
 		return TRUE;
 	if( chance <= 0.0f )

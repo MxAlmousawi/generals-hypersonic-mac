@@ -35,6 +35,7 @@
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Object;
+class Player;
 class Thing;
 
 //-------------------------------------------------------------------------------------------------
@@ -53,6 +54,14 @@ public:
 	Bool m_immuneToPointDefense;	///< Hypersonic @feature (D-053) Point Defense Lasers ignore it
 	Real m_laserHitChance;				///< Hypersonic @feature (D-059) chance of a Point Defense Laser (InterceptorClass LASER) shot; negative means "same as HitChance"
 	Real m_upgradedLaserHitChance;	///< the laser chance once the TriggeredBy upgrade applies; negative means "same as LaserHitChance"
+	AsciiString m_secondUpgrade;			///< Hypersonic @feature (D-196) a second player upgrade (Countermeasures II); empty: none
+	Real m_secondUpgradedHitChance;		///< the chance once the owner has SecondUpgrade; negative means "same as the first-upgrade chance"
+	Real m_secondUpgradedLaserHitChance;	///< the laser chance once the owner has SecondUpgrade; negative means "same as the first-upgrade laser chance"
+
+	/// Hypersonic @feature (D-196) the chance for a shot (laser or not) given which upgrades the owner has
+	Real getChance( Bool pointDefenseLaser, Bool upgraded, Bool secondUpgraded ) const;
+	/// Hypersonic @feature (D-196) the owner has completed SecondUpgrade
+	Bool hasSecondUpgrade( const Player *player ) const;
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -71,7 +80,7 @@ public:
 
 	Bool isActive() const;			///< airborne (or a projectile): shots at it roll the hit chance
 	Real getHitChance( Bool pointDefenseLaser = FALSE ) const;	///< the current chance, upgrade included (D-059: a laser shot's own chance)
-	Bool rollHit( Bool pointDefenseLaser = FALSE ) const;				///< one independent roll with the synced logic random
+	Bool rollHit( Bool pointDefenseLaser = FALSE, Real chanceScale = 1.0f ) const;	///< one independent roll with the synced logic random; Hypersonic (D-195) chanceScale: the weapon's DroneHitChanceScale or MissileHitChanceScale
 	Bool isSAMHitLethal() const { return getHitChanceBehaviorModuleData()->m_samHitIsLethal; }
 	Bool isTargetableByAntiAir() const { return getHitChanceBehaviorModuleData()->m_targetableByAntiAir; }
 	Bool isImmuneToPointDefense() const { return getHitChanceBehaviorModuleData()->m_immuneToPointDefense; }

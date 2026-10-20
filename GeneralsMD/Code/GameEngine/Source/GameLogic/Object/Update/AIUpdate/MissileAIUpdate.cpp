@@ -39,6 +39,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/DeletionUpdate.h"
@@ -100,7 +101,9 @@ MissileAIUpdateModuleData::MissileAIUpdateModuleData()
 	m_ballisticLiftOffSpeed = 0.0f;
 	m_ballisticDiveFX = nullptr;
 	m_ballisticDiveFXInterval = 0;
+	m_ballisticDiveOCL = nullptr;
 	m_ballisticAirburstHeight = 0.0f;
+	m_ballisticDiveBulge = 0.25f;	// D-197: 25% = the D-060 half-parabola
 	m_diveCurve = FALSE;
 	m_climbOverStructures = 0.0f;
 }
@@ -142,8 +145,12 @@ void MissileAIUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "BallisticLiftOffSpeed",		INI::parseVelocityReal,		nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticLiftOffSpeed ) },
 		{ "BallisticDiveFX",					INI::parseFXList,					nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveFX ) },
 		{ "BallisticDiveFXInterval",	INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveFXInterval ) },
+		// Hypersonic @feature booster drop (Generals Hypersonic D-182)
+		{ "BallisticDiveOCL",				INI::parseObjectCreationList,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveOCL ) },
 		// Hypersonic @feature split warhead (Generals Hypersonic D-062)
 		{ "BallisticAirburstHeight",	INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticAirburstHeight ) },
+		// Hypersonic @feature straighter dive (Generals Hypersonic D-197)
+		{ "BallisticDiveBulge",				INI::parsePercentToReal,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveBulge ) },
 		// Hypersonic @feature dive sound (Generals Hypersonic D-063)
 		{ "BallisticDiveSound",				INI::parseAudioEventRTS,	nullptr, offsetof( MissileAIUpdateModuleData, m_ballisticDiveSound ) },
 		// Hypersonic @feature smooth dive (Generals Hypersonic D-090)
@@ -199,6 +206,13 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_pitchLength = 0.0f;
 	m_targetRevealID = INVALID_ID;
 	m_targetRevealLinger = 0;
+	m_releaseCount = -1;
+	m_releaseStartFrame = 0;
+	m_releaseImpactFrame = 0;
+	m_releaseInterval = 1.0f;
+	m_releaseTurn = 0.0f;
+	m_releaseSpeedFactor = 1.0f;
+	m_diveOCLDone = FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -515,8 +529,24 @@ void MissileAIUpdate::detonateAt(const Coord3D *pos)
 
 	if (m_detonationWeaponTmpl)
 	{
+		// Hypersonic @feature one-by-one release (D-162): any warheads not released yet leave now (an arc too short to
+		// plan them), then the missile itself is the centre warhead: ClusterCenterWeapon (else one ClusterWeapon blast)
+		const WeaponTemplate* detWeapon = m_detonationWeaponTmpl;
+		if (detWeapon->isClusterReleaseWeapon())
+		{
+			if (m_releaseCount < 0)
+			{
+				m_releaseCount = 0;
+				m_releaseTurn = GameLogicRandomValueReal(0.0f, 2.0f * PI);
+				m_releaseInterval = 1.0f;
+			}
+			m_releaseImpactFrame = TheGameLogic->getFrame() + 3;
+			while (m_releaseCount < detWeapon->getClusterCount())
+				releaseClusterWarhead();
+			detWeapon = detWeapon->getClusterCenterWeapon() != nullptr ? detWeapon->getClusterCenterWeapon() : detWeapon->getClusterWeapon();
+		}
 
-		TheWeaponStore->handleProjectileDetonation(m_detonationWeaponTmpl, obj, pos, m_extraBonusFlags, !m_noDamage );
+		TheWeaponStore->handleProjectileDetonation(detWeapon, obj, pos, m_extraBonusFlags, !m_noDamage );
 
 		if( m_detonationWeaponTmpl->getDieOnDetonate() )
 		{
@@ -1193,6 +1223,15 @@ void MissileAIUpdate::updateBallisticDive()
 	if (diving)
 		keepDiveSoundPlaying();
 
+	// Hypersonic @feature booster drop (D-182): once, when the dive starts. Logic objects (debris), so the trigger is the
+	// logic arc progress above, not the drawable, and the flag is saved.
+	if (diving && !m_diveOCLDone)
+	{
+		m_diveOCLDone = TRUE;
+		if (d->m_ballisticDiveOCL != nullptr)
+			ObjectCreationList::create(d->m_ballisticDiveOCL, obj, nullptr);
+	}
+
 	if (diving && d->m_ballisticDiveFX != nullptr)
 	{
 		const UnsignedInt interval = max((UnsignedInt)1, d->m_ballisticDiveFXInterval);
@@ -1258,6 +1297,26 @@ void MissileAIUpdate::getBallisticArcShape(Real *kUp, Real *kDown, Real *uApex) 
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature straighter dive (D-197): past the apex, with t = (u - uApex) / (1 - uApex) and the drop
+// H = apex - end height, the dive is the quadratic Bezier (t, f)(s) = (2c s (1 - s) + s^2, s^2) from the apex (level,
+// control point (c, 0)) to the aim point (1, 1), z = apex - H f. It bows at most c / 2 x H (vertically) above the
+// straight line from the apex to the aim point; c = 0.5 is exactly the D-060 half-parabola f = t^2 (kept on the old formula, bit for bit). s(t) is the
+// root of (1 - 2c) s^2 + 2c s - t = 0 in the cancellation-free form t / (c + sqrt(c^2 + (1 - 2c) t)); df/dt =
+// s / (c + (1 - 2c) s). Only sqrt (IEEE exact), no pow: the same on every machine.
+//-------------------------------------------------------------------------------------------------
+static Bool ballisticDiveBezier(Real bulge, Real *c)
+{
+	*c = min(0.98f, max(0.02f, 2.0f * bulge));
+	return bulge != 0.25f;
+}
+
+static Real ballisticDiveBezierS(Real t, Real c)
+{
+	t = min(1.0f, max(0.0f, t));
+	return t / (c + sqrtf(max(0.0f, c * c + (1.0f - 2.0f * c) * t)));
+}
+
+//-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::getBallisticArcPoint(Real progress, Coord3D *pos, Vector3 *tangent) const
 {
 	Real kUp, kDown, uApex;
@@ -1269,11 +1328,31 @@ void MissileAIUpdate::getBallisticArcPoint(Real progress, Coord3D *pos, Vector3 
 	pos->x = m_arcStart.x + dx * progress;
 	pos->y = m_arcStart.y + dy * progress;
 	pos->z = m_arcApexZ - k * sqr(progress - uApex);
+	Real c;
+	if (progress >= uApex && uApex < 0.9999f && ballisticDiveBezier(getMissileAIUpdateModuleData()->m_ballisticDiveBulge, &c))
+	{
+		const Real s = ballisticDiveBezierS((progress - uApex) / (1.0f - uApex), c);
+		pos->z = m_arcApexZ - max(0.0f, m_arcApexZ - m_arcEnd.z) * s * s;
+	}
 	if (tangent)
 	{
-		tangent->Set(dx, dy, -2.0f * k * (progress - uApex));
+		tangent->Set(dx, dy, getBallisticArcSlope(progress, kUp, kDown, uApex));
 		tangent->Normalize();
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// dz/du of the arc at 'progress' (D-042 parabola, D-060 halves, D-197 Bezier dive).
+//-------------------------------------------------------------------------------------------------
+Real MissileAIUpdate::getBallisticArcSlope(Real progress, Real kUp, Real kDown, Real uApex) const
+{
+	Real c;
+	if (progress >= uApex && uApex < 0.9999f && ballisticDiveBezier(getMissileAIUpdateModuleData()->m_ballisticDiveBulge, &c))
+	{
+		const Real s = ballisticDiveBezierS((progress - uApex) / (1.0f - uApex), c);
+		return -max(0.0f, m_arcApexZ - m_arcEnd.z) * s / ((c + (1.0f - 2.0f * c) * s) * (1.0f - uApex));
+	}
+	return -2.0f * ((progress < uApex) ? kUp : kDown) * (progress - uApex);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1285,10 +1364,10 @@ Real MissileAIUpdate::advanceBallisticArc(Real progress, Real dist) const
 	getBallisticArcShape(&kUp, &kDown, &uApex);
 	const Real horizSqr = max(1.0f, sqr(m_arcEnd.x - m_arcStart.x) + sqr(m_arcEnd.y - m_arcStart.y));
 
-	Real rate = sqrtf(horizSqr + sqr(2.0f * ((progress < uApex) ? kUp : kDown) * (progress - uApex)));
+	Real rate = sqrtf(horizSqr + sqr(getBallisticArcSlope(progress, kUp, kDown, uApex)));
 	Real step = dist / rate;
 	const Real mid = progress + 0.5f * step;
-	rate = sqrtf(horizSqr + sqr(2.0f * ((mid < uApex) ? kUp : kDown) * (mid - uApex)));
+	rate = sqrtf(horizSqr + sqr(getBallisticArcSlope(mid, kUp, kDown, uApex)));
 	step = dist / rate;
 
 	Real next = progress + step;
@@ -1394,8 +1473,17 @@ Real MissileAIUpdate::nextBallisticSpeed(Real speed) const
 	if (loco)
 	{
 		const BodyDamageType state = getObject()->getBodyModule()->getDamageState();
-		const Real maxSpeed = loco->getMaxSpeedForCondition(state);
+		Real maxSpeed = loco->getMaxSpeedForCondition(state);
 		const Real accel = loco->getMaxAcceleration(state);
+		// Hypersonic @feature one-by-one release (D-162): a releasing missile slows to a fraction of its top speed,
+		// shedding the difference evenly within one second
+		if (m_releaseSpeedFactor < 1.0f)
+		{
+			const Real slow = maxSpeed * m_releaseSpeedFactor;
+			if (speed > slow)
+				return max(slow, speed - (maxSpeed - slow) / (Real)LOGICFRAMES_PER_SECOND);
+			maxSpeed = slow;
+		}
 		if (speed < maxSpeed)
 		{
 			Real a = accel;
@@ -1488,11 +1576,15 @@ void MissileAIUpdate::doBallisticFlightState(Bool advance)
 	xform.buildTransformMatrix(Vector3(next.x, next.y, next.z), dir);
 	obj->setTransformMatrix(&xform);
 	updateBallisticDive();
+	if (advance)
+		updateClusterRelease();	// Hypersonic @feature one-by-one release (D-162)
 
 	// Hypersonic @feature split warhead (D-062): past the apex, BallisticAirburstHeight above the aim point, the missile
 	// bursts in the air with its weapon aimed at the aim point (a cluster weapon releases its warheads from here).
+	// Not with a one-by-one release (D-162): that missile flies on to the aim point.
 	const Real airburst = getMissileAIUpdateModuleData()->m_ballisticAirburstHeight;
-	if (advance && airburst > 0.0f && m_arcSegment == BALLISTIC_ARC && next.z - m_arcEnd.z <= airburst)
+	const Bool releasing = m_detonationWeaponTmpl != nullptr && m_detonationWeaponTmpl->isClusterReleaseWeapon();
+	if (advance && airburst > 0.0f && !releasing && m_arcSegment == BALLISTIC_ARC && next.z - m_arcEnd.z <= airburst)
 	{
 		Real kUp, kDown, uApex;
 		getBallisticArcShape(&kUp, &kDown, &uApex);
@@ -1518,6 +1610,168 @@ void MissileAIUpdate::doBallisticFlightState(Bool advance)
 	lift.y = 0.0f;
 	lift.z = -TheGlobalData->m_gravity * physics->getMass();
 	physics->applyMotiveForce(&lift);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature one-by-one release (Generals Hypersonic D-162): a missile whose weapon has ClusterReleaseInterval
+// (Weapon.h isClusterReleaseWeapon) does not burst. On the first frame past its apex it plans the releases: it lands on
+// its aim point in 'left' frames (its own arc, stepped as it flies); the ClusterCount warheads leave
+// ClusterReleaseInterval apart, the last ClusterReleaseLead before that landing; when the descent is shorter than that
+// (a short shot), interval and lead shrink in proportion and the first leaves at once. Each warhead leaves from where the
+// missile is then, with its vertical speed, and flies its own ballistic drop (DumbProjectileBehavior BallisticDrop) to
+// its own point; the missile flies on and detonates on the aim point with ClusterCenterWeapon (detonateAt): it is the
+// centre warhead, landing last.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::updateClusterRelease()
+{
+	const WeaponTemplate* w = m_detonationWeaponTmpl;
+	if (w == nullptr || !w->isClusterReleaseWeapon() || m_arcSegment != BALLISTIC_ARC)
+		return;
+	const Int count = w->getClusterCount();
+	if (m_releaseCount >= count)
+		return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_releaseCount < 0)
+	{
+		// D-162 owner ("separation starts" right after launch): with ClusterReleaseStart the releases are planned on the
+		// first frame of the arc (after the climb and pitch-over), else on the first frame past the apex
+		const UnsignedInt early = w->getClusterReleaseStart();
+		Real kUp, kDown, uApex;
+		getBallisticArcShape(&kUp, &kDown, &uApex);
+		if (early == 0 && m_arcProgress <= uApex)
+			return;
+		// owner (D-162): the missile slows down past the apex (nextBallisticSpeed eases it to this fraction of its top
+		// speed within 1 s), so the faster warheads all land before it; the plan below steps that slower flight
+		m_releaseSpeedFactor = min(1.0f, max(0.1f, w->getClusterReleaseCarrierSpeed()));
+		// frames to the landing: it steps once per frame until it is at the end, and detonates on the frame after
+		BallisticFlight f;
+		getBallisticFlight(&f);
+		Coord3D p;
+		UnsignedInt left = 1;
+		while (left < 30000 && stepBallisticFlight(&f, &p))
+			++left;
+		const Real interval = (Real)w->getClusterReleaseInterval();
+		Real start;
+		if (early > 0)
+		{
+			// early: the first release 'early' into the arc, all within the first half of the remaining flight
+			const Real half = 0.5f * (Real)left;
+			start = min((Real)early, half);
+			m_releaseInterval = interval;
+			if (count > 1 && start + (Real)(count - 1) * interval > half)
+				m_releaseInterval = max(1.0f, (half - start) / (Real)(count - 1));
+		}
+		else
+		{
+			const Real lead = (Real)w->getClusterReleaseLead();
+			const Real need = (Real)(count - 1) * interval + lead;
+			Real scale = 1.0f;
+			if (need > (Real)left && need > 0.0f)
+				scale = (Real)left / need;
+			m_releaseInterval = max(1.0f, interval * scale);
+			start = max(0.0f, (Real)left - lead * scale - (Real)(count - 1) * m_releaseInterval);
+		}
+		m_releaseStartFrame = now + (UnsignedInt)REAL_TO_INT_FLOOR(start + 0.5f);
+		m_releaseImpactFrame = now + left;
+		m_releaseTurn = GameLogicRandomValueReal(0.0f, 2.0f * PI);
+		m_releaseCount = 0;
+	}
+	while (m_releaseCount < count
+		&& now >= m_releaseStartFrame + (UnsignedInt)REAL_TO_INT_FLOOR((Real)m_releaseCount * m_releaseInterval + 0.5f))
+	{
+		releaseClusterWarhead();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-162) release warhead number m_releaseCount. Its point: one of ClusterCount slots evenly round a
+// ring at 85-100% of ClusterRadius about the aim point (random turn, small jitter), plus its own miss within the
+// warhead weapon's ScatterRadius (sideways at most half the slot spacing), as launchClusterWarheads (D-062); the slots
+// are taken farthest along the flight first, so the early warheads, released high and far back, get the long flights
+// and the late ones, released low near the target, the short ones. Its landing: the warheads land one after another,
+// 75% of the release interval apart, the last that gap before the missile itself, with a horizontal speed of 50-160% of
+// the warhead weapon's speed (not for early releases, ClusterReleaseStart: they fly exactly the planned time); never
+// after the missile.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::releaseClusterWarhead()
+{
+	const WeaponTemplate* w = m_detonationWeaponTmpl;
+	const Int count = w->getClusterCount();
+	const Int k = m_releaseCount++;
+	const WeaponTemplate* sub = w->getClusterWeapon();
+	if (sub == nullptr || count <= 0)
+		return;
+	Object* obj = getObject();
+	const UnsignedInt now = TheGameLogic->getFrame();
+
+	// the k-th slot farthest along the flight (insertion sort by the slot's reach along the heading: deterministic)
+	enum { MAX_SLOTS = 64 };
+	const Int slots = min(count, (Int)MAX_SLOTS);
+	const Real heading = (Real)atan2(m_arcEnd.y - m_arcStart.y, m_arcEnd.x - m_arcStart.x);
+	Int order[MAX_SLOTS];
+	Real reach[MAX_SLOTS];
+	Int i;
+	for (i = 0; i < slots; ++i)
+	{
+		order[i] = i;
+		reach[i] = Cos(m_releaseTurn + 2.0f * PI * (Real)i / (Real)count - heading);
+	}
+	for (i = 1; i < slots; ++i)
+	{
+		const Int t = order[i];
+		Int j = i - 1;
+		while (j >= 0 && reach[order[j]] < reach[t])
+		{
+			order[j + 1] = order[j];
+			--j;
+		}
+		order[j + 1] = t;
+	}
+	const Int slot = order[min(k, slots - 1)];
+
+	const Real radius = w->getClusterRadius();
+	const Real r = radius * GameLogicRandomValueReal(0.85f, 1.0f);
+	const Real a = m_releaseTurn + 2.0f * PI * (Real)slot / (Real)count + GameLogicRandomValueReal(-0.04f, 0.04f);
+	Real dr = 0.0f;
+	Real dt = 0.0f;
+	const Real scatter = sub->getScatterRadius();
+	if (scatter > 0.0f)
+	{
+		const Real sr = scatter * sqrtf(GameLogicRandomValueReal(0.0f, 1.0f));
+		const Real sa = GameLogicRandomValueReal(0.0f, 2.0f * PI);
+		dr = sr * Cos(sa);
+		dt = sr * Sin(sa);
+		const Real limit = r * (Real)fabs(Sin(PI / (Real)count));
+		if (dt > limit)
+			dt = limit;
+		else if (dt < -limit)
+			dt = -limit;
+	}
+	Coord3D point;
+	point.x = m_arcEnd.x + (r + dr) * Cos(a) - dt * Sin(a);
+	point.y = m_arcEnd.y + (r + dr) * Sin(a) + dt * Cos(a);
+	point.z = TheTerrainLogic->getGroundHeight(point.x, point.y);
+
+	const Coord3D* here = obj->getPosition();
+	const Real dist = sqrtf(sqr(point.x - here->x) + sqr(point.y - here->y));
+	const Real speed = max(0.01f, sub->getWeaponSpeed());
+	const Real gap = max(1.0f, 0.75f * m_releaseInterval);
+	// owner (D-162): a warhead speeds up as it separates: at least 1.4x the missile's own horizontal speed then
+	Coord3D vel;
+	getBallisticVelocity(&vel);
+	const Real carrier = sqrtf(sqr(vel.x) + sqr(vel.y));
+	const Real slowest = min(1.6f * speed, max(0.5f * speed, 1.4f * carrier));
+	Real frames = (Real)m_releaseImpactFrame - gap * (Real)(count - k) - (Real)now;
+	if (w->getClusterReleaseStart() == 0)	// early releases (D-162) fly exactly their planned time: landings in order
+	{
+		frames = max(frames, dist / (1.6f * speed));
+		frames = min(frames, dist / slowest);
+	}
+	if ((Real)now + frames >= (Real)m_releaseImpactFrame)
+		frames = (Real)m_releaseImpactFrame - (Real)now - 1.0f;
+	const UnsignedInt flightFrames = (UnsignedInt)max((Int)2, (Int)REAL_TO_INT_CEIL(frames));
+
+	w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, vel.z);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1784,12 +2038,13 @@ void MissileAIUpdate::crc( Xfer *xfer )
 	* 8: Hypersonic @feature ballistic arc (D-042)
 	* 9: Hypersonic @feature vertical launch (D-051)
 	* 10: Hypersonic @feature smooth dive (D-090)
-	* 11: Hypersonic @feature missile target reveal (D-143) */
+	* 11: Hypersonic @feature missile target reveal (D-143)
+	* 12: Hypersonic @feature one-by-one release (D-162) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 11;
+  const XferVersion currentVersion = 13;
   XferVersion version = currentVersion;
 	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
 	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
@@ -1898,6 +2153,19 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 		xfer->xferObjectID( &m_targetRevealID );
 		xfer->xferUnsignedInt( &m_targetRevealLinger );
 	}
+
+	if( version >= 12 )
+	{
+		xfer->xferInt( &m_releaseCount );
+		xfer->xferUnsignedInt( &m_releaseStartFrame );
+		xfer->xferUnsignedInt( &m_releaseImpactFrame );
+		xfer->xferReal( &m_releaseInterval );
+		xfer->xferReal( &m_releaseTurn );
+		xfer->xferReal( &m_releaseSpeedFactor );
+	}
+
+	if( version >= 13 )
+		xfer->xferBool( &m_diveOCLDone );
 
 }
 

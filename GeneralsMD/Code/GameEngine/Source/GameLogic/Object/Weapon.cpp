@@ -247,6 +247,9 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "MissileCallsOnDie",			INI::parseBool,													nullptr,							offsetof(WeaponTemplate, m_dieOnDetonate) },
 	// Hypersonic @feature Generals Hypersonic combat rules (IRAN_DESIGN 7b, 7c, 10b)
 	{ "InterceptorClass",				INI::parseIndexList,										TheInterceptorClassNames,	offsetof(WeaponTemplate, m_interceptorClass) },
+	{ "MissileHitsToKill",			INI::parseInt,													nullptr,							offsetof(WeaponTemplate, m_missileHitsToKill) },	// Hypersonic (D-195)
+	{ "DroneHitChanceScale",		INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_droneHitChanceScale) },	// Hypersonic (D-195)
+	{ "MissileHitChanceScale",		INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_missileHitChanceScale) },	// Hypersonic (D-195)
 	{ "ScatterRadiusUniform",		INI::parseBool,													nullptr,							offsetof(WeaponTemplate, m_scatterRadiusUniform) },
 	{ "ScatterRadiusUpgrade",		WeaponTemplate::parseScatterRadiusUpgrade,	nullptr,							0 },
 	{ "ZeroScatterMarker",			INI::parseAsciiString,									nullptr,							offsetof(WeaponTemplate, m_zeroScatterMarkerName) },
@@ -265,6 +268,11 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "FXScale",									INI::parseReal,											nullptr,							offsetof(WeaponTemplate, m_fxScale) },
 	// Hypersonic @feature (Generals Hypersonic D-158) split warhead: the centre warhead's own weapon (no ring, no spread)
 	{ "ClusterCenterWeapon",			INI::parseAsciiString,									nullptr,							offsetof(WeaponTemplate, m_clusterCenterWeaponName) },
+	// Hypersonic @feature (Generals Hypersonic D-162) the carrier releases its projectile warheads one at a time
+	{ "ClusterReleaseInterval",	INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseInterval) },
+	{ "ClusterReleaseCarrierSpeed",	INI::parsePercentToReal,							nullptr,							offsetof(WeaponTemplate, m_clusterReleaseCarrierSpeed) },
+	{ "ClusterReleaseStart",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseStart) },
+	{ "ClusterReleaseLead",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseLead) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
 	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
@@ -352,6 +360,9 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_suspendFXDelay								= 0;
 	m_dieOnDetonate						= FALSE;
 	m_interceptorClass							= INTERCEPTOR_GUN;
+	m_missileHitsToKill							= 0;
+	m_droneHitChanceScale						= 1.0f;
+	m_missileHitChanceScale						= 1.0f;
 	m_scatterRadiusUniform					= FALSE;
 	m_zeroScatterMarkerName.clear();
 	m_zeroScatterMarkerTmpl					= nullptr;
@@ -367,6 +378,10 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_fxAtTarget										= FALSE;
 	m_clusterCenterWeaponName.clear();
 	m_clusterCenterWeapon						= nullptr;
+	m_clusterReleaseInterval				= 0;
+	m_clusterReleaseLead						= 0;
+	m_clusterReleaseStart						= 0;
+	m_clusterReleaseCarrierSpeed		= 1.0f;
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
@@ -2002,6 +2017,41 @@ static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature one-by-one release (Generals Hypersonic D-162): one warhead of this cluster weapon, launched from the
+// carrier (its weapon bonus conditions pass on, e.g. Improved Warheads) to 'point', flying its ballistic drop in
+// exactly 'frames' frames and leaving with the carrier's vertical speed; produced by and crediting the launcher (the
+// silo) when it still exists, like launchClusterWarheads.
+//-------------------------------------------------------------------------------------------------
+void WeaponTemplate::releaseClusterWarhead(const Object* carrier, ObjectID launcherID, const Coord3D* point, UnsignedInt frames, Real startVZ) const
+{
+	if (!isClusterWeapon() || carrier == nullptr || point == nullptr)
+		return;
+	const ThingTemplate* tmpl = m_clusterWeapon->getProjectileTemplate();
+	Player* owner = carrier->getControllingPlayer();
+	if (tmpl == nullptr || owner == nullptr)
+		return;
+	Object* launcher = TheGameLogic->findObjectByID(launcherID);
+	Object* warhead = TheThingFactory->newObject(tmpl, owner->getDefaultTeam());
+	warhead->setProducer(launcher != nullptr ? (const Object*)launcher : carrier);
+	ProjectileUpdateInterface* pui = nullptr;
+	for (BehaviorModule** u = warhead->getBehaviorModules(); *u; ++u)
+	{
+		if ((pui = (*u)->getProjectileUpdateInterface()) != nullptr)
+			break;
+	}
+	if (pui == nullptr)
+	{
+		TheGameLogic->destroyObject(warhead);
+		return;
+	}
+	pui->projectileLaunchAtObjectOrPosition(nullptr, point, carrier, PRIMARY_WEAPON, 0, m_clusterWeapon, nullptr);
+	pui->projectileSetStartVerticalSpeed(startVZ);
+	pui->projectileSetFlightFrames(max(frames, (UnsignedInt)2));
+	if (launcher != nullptr)
+		warhead->getExperienceTracker()->setExperienceSink(launcher->getID());
+}
+
+//-------------------------------------------------------------------------------------------------
 void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, const Coord3D *pos, const WeaponBonus& bonus, Bool isProjectileDetonation) const
 {
 	if (sourceID == 0)	// must have a source
@@ -2269,10 +2319,24 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 				if( hitChance != nullptr && hitChance->isActive() )
 				{
 					// Hypersonic @feature (D-059) Point Defense Laser shots roll the target's LaserHitChance
-					if( !hitChance->rollHit( m_interceptorClass == INTERCEPTOR_LASER ) )
+					// Hypersonic (D-195, owner: drones die fastest to China's gun, then the Patriot, then GLA; only the
+					// interception odds change, not the defense): the weapon's DroneHitChanceScale at an Iran drone,
+					// MissileHitChanceScale at an Iran missile (2026-10-21: one hit kills, a lower chance per shot, so guns scale
+					// with their numbers like SAMs instead of adding up hits)
+					if( !hitChance->rollHit( m_interceptorClass == INTERCEPTOR_LASER,
+							hitChance->isSAMHitLethal() ? m_missileHitChanceScale : m_droneHitChanceScale ) )
 						continue;
 
-					if( m_interceptorClass == INTERCEPTOR_SAM && hitChance->isSAMHitLethal() )
+					// Hypersonic (D-195, owner 2026-10-20: missile defense Patriot > China's gun > GLA): a weapon with
+					// MissileHitsToKill N destroys an Iran missile (SAMHitIsLethal) with its N-th hit, whatever its class:
+					// each hit takes 1/N of the missile's max health, unresisted (ProjectileArmor would quarter it)
+					BodyModuleInterface *missileBody = hitChance->isSAMHitLethal() ? curVictim->getBodyModule() : nullptr;
+					if( m_missileHitsToKill > 0 && missileBody != nullptr )
+					{
+						damageInfo.in.m_damageType = DAMAGE_UNRESISTABLE;
+						damageInfo.in.m_amount = missileBody->getMaxHealth() / (Real)m_missileHitsToKill + 0.01f;
+					}
+					else if( m_interceptorClass == INTERCEPTOR_SAM && hitChance->isSAMHitLethal() )
 						damageInfo.in.m_amount = HUGE_DAMAGE_AMOUNT;
 				}
 				// Hypersonic @feature (D-147) the weapon's own HitChance (e.g. the Bavar-373's 90%) for targets without one

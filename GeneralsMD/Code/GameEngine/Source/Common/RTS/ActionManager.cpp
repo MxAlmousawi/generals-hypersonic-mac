@@ -1507,6 +1507,11 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 			}
 		}
 
+		// Hypersonic @feature (D-163) not inside the power's MinimumRange from its source (MunitionLaunchPower: its
+		// launchers' minimum range, D-040)
+		if( !mod->isValidTargetLocation( loc ) )
+			return FALSE;
+
 		// Second check is shroudedness, if it is cared about
 		switch( spTemplate->getSpecialPowerType() )
 		{

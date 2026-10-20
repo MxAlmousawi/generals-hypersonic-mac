@@ -574,6 +574,21 @@ void MunitionMagazineUpdate::restockForComputer()
 
 	// Hypersonic @feature (D-122) fill the three jet pads first; slow drones need a safe
 	// building opportunity. No reserve-magazine accumulation and no cheap fallback below the reserve.
+	// Hypersonic @feature (D-189) strike doctrine: every pad stays loaded (the breach volley needs all of them); the
+	// D-122 "killable target" probe for the slow types only with the harness flag MunitionPicker = D122.
+	const Bool probe = TheHypersonicScenario != nullptr && TheHypersonicScenario->isD122MunitionPicker();
+	// Hypersonic @feature (D-189) while the player has no completed Missile Facility the drone restock keeps
+	// IRAN_SAVE_FOR_MISSILE_FACILITY more in the bank, so the AI can save for it (it holds the full price)
+	enum { IRAN_SAVE_FOR_MISSILE_FACILITY = 2500 };
+	Int reserve = data->m_computerRestockReserve;
+	const ThingTemplate *missileFacility = TheThingFactory->findTemplate( "IranBallisticMissileFacility" );
+	if( missileFacility != nullptr )
+	{
+		Int built = 0;
+		player->countObjectsByThingTemplate( 1, &missileFacility, TRUE, &built, TRUE );
+		if( built == 0 )
+			reserve += IRAN_SAVE_FOR_MISSILE_FACILITY;
+	}
 	const char *order[3] = { "IranAirShahed238", "IranAirArash", "IranAirShahed136" };
 	for( Int priority = 0; priority < 3; ++priority )
 	{
@@ -585,9 +600,9 @@ void MunitionMagazineUpdate::restockForComputer()
 		if( getStoredCount( munition ) >= free ) continue;
 		// Jets seed the mixed salvo pool (at most three pads); otherwise both the jet and
 		// heavy-drone probes could wait forever for the other half of a defense salvo.
-		if( priority > 0 && !iranComputerMunitionHasTarget( facility, munition, getLauncherCount( munition ) ) ) continue;
+		if( probe && priority > 0 && !iranComputerMunitionHasTarget( facility, munition, getLauncherCount( munition ) ) ) continue;
 		if( getStoredSize() + getMunitionSize( munition ) > getCapacity() ) continue;
-		if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + data->m_computerRestockReserve )
+		if( (Int)player->getMoney()->countMoney() < munition->calcCostToBuild( player ) + reserve )	// Hypersonic @feature (D-189)
 			return;
 		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) ) return;
 	}

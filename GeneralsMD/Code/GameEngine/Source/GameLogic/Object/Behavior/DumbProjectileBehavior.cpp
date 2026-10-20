@@ -121,6 +121,7 @@ DumbProjectileBehavior::DumbProjectileBehavior( Thing *thing, const ModuleData* 
 	m_flightPathStart.zero();
 	m_flightPathEnd.zero();
 	m_currentFlightPathStep = 0;
+	m_ballisticStartVZ = 0.0f;
 	m_extraBonusFlags = 0;
 
   m_hasDetonated = FALSE;
@@ -417,6 +418,20 @@ void DumbProjectileBehavior::projectileSetFlightFrames(UnsignedInt frames)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature one-by-one release (D-162): a BallisticDrop path leaves with this vertical speed (dist/frame)
+// instead of level (the carrier's own motion); the path points are recomputed.
+//-------------------------------------------------------------------------------------------------
+void DumbProjectileBehavior::projectileSetStartVerticalSpeed(Real vz)
+{
+	m_ballisticStartVZ = vz;
+	if (m_flightPathSegments > 0 && m_currentFlightPathStep == 0 && getDumbProjectileBehaviorModuleData()->m_ballisticDrop)
+	{
+		if (!calcFlightPath(false))
+			TheGameLogic->destroyObject(getObject());
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 {
@@ -437,12 +452,19 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 		if (m_flightPathSegments < 2)
 			return false;
 		m_flightPath.resize(m_flightPathSegments);
+		// D-162: a start vertical speed vz gives the start slope dz/du = vz x (segments - 1); the height then follows
+		// a.z + s0 u + (dz - s0) u^2. A start falling faster than the straight line to the end would curve upward: then
+		// the straight line (no thrust may pull the warhead out of its dive). vz 0 = level start (D-062).
+		const Real dz = b.z - a.z;
+		Real s0 = m_ballisticStartVZ * (Real)(m_flightPathSegments - 1);
+		if (s0 < dz)
+			s0 = dz;
 		for (Int i = 0; i < m_flightPathSegments; ++i)
 		{
 			const Real u = (Real)i / (Real)(m_flightPathSegments - 1);
 			m_flightPath[i].x = a.x + u * (b.x - a.x);
 			m_flightPath[i].y = a.y + u * (b.y - a.y);
-			m_flightPath[i].z = a.z + u * u * (b.z - a.z);
+			m_flightPath[i].z = a.z + s0 * u + (dz - s0) * u * u;
 		}
 		return true;
 	}
@@ -793,6 +815,7 @@ void DumbProjectileBehavior::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: TheSuperHackers @bugfix Added m_currentFlightPathStep for mid-flight save/load.
+	* 3: Hypersonic @feature m_ballisticStartVZ (D-162)
 	*/
 // ------------------------------------------------------------------------------------------------
 void DumbProjectileBehavior::xfer( Xfer *xfer )
@@ -802,7 +825,7 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -858,6 +881,9 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 	{
 		xfer->xferInt( &m_currentFlightPathStep );
 	}
+
+	if( version >= 3 )
+		xfer->xferReal( &m_ballisticStartVZ );
 
 }
 

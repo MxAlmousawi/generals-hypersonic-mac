@@ -211,6 +211,11 @@ void SpecialPowerStore::parseSpecialPowerDefinition( INI *ini )
 	{ "ViewObjectRange",					INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_viewObjectRange ) },
 	{ "RadiusCursorRadius",				INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_radiusCursorRadius ) },
 	{ "ShortcutPower",						INI::parseBool,										nullptr, offsetof( SpecialPowerTemplate, m_shortcutPower ) },
+	{ "EvaLaunchedAlly",					INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaLaunchedAlly ) },	// Hypersonic @feature (D-163)
+	{ "EvaLaunchedEnemy",					INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaLaunchedEnemy ) },	// Hypersonic @feature (D-163)
+	{ "EvaReadyOwn",							INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaReadyOwn ) },	// Hypersonic @feature (D-163)
+	{ "EvaDetectedEnemy",					INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaDetectedEnemy ) },	// Hypersonic @feature (D-163)
+	{ "MinimumRange",							INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_minimumRange ) },	// Hypersonic @feature (D-163)
 	{ "AcademyClassify",					INI::parseIndexList,			TheAcademyClassificationTypeNames, offsetof( SpecialPowerTemplate, m_academyClassificationType ) },
 	{ nullptr,	nullptr, nullptr,	0 }
 
@@ -231,6 +236,7 @@ SpecialPowerTemplate::SpecialPowerTemplate()
 	m_viewObjectRange = 0;
 	m_radiusCursorRadius = 0;
 	m_shortcutPower = FALSE;
+	m_minimumRange = 0.0f;
 
 }
 

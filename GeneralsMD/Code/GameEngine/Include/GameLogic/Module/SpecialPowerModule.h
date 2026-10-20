@@ -132,6 +132,7 @@ public:
 	void syncReadyFrameToStatusQuo();
 
 	virtual const SpecialPowerTemplate* getSpecialPowerTemplate() const override;
+	virtual Bool isValidTargetLocation( const Coord3D *loc ) const override;	///< Hypersonic @feature (D-163) MinimumRange
 	virtual ScienceType getRequiredScience() const override;
 
 	virtual void onSpecialPowerCreation() override;	// called by a create module to start our countdown
