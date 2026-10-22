@@ -212,6 +212,8 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_releaseInterval = 1.0f;
 	m_releaseTurn = 0.0f;
 	m_releaseSpeedFactor = 1.0f;
+	m_releaseFinalFactor = 0.0f;
+	m_releaseFinalIn = -1;
 	m_diveOCLDone = FALSE;
 }
 
@@ -1100,13 +1102,13 @@ void MissileAIUpdate::startBallisticArc(const Coord3D *target)
 		Real climb = 0.0f;
 		for (UnsignedInt i = 0; i < d->m_ballisticClimbFrames; ++i)
 		{
-			speed = nextBallisticSpeed(speed);
+			speed = nextBallisticSpeed(speed, m_releaseSpeedFactor, m_releaseSpeedFactor);
 			climb += speed;
 		}
 		Real pitchDist = 0.0f;
 		for (UnsignedInt j = 0; j < d->m_ballisticPitchFrames; ++j)
 		{
-			speed = nextBallisticSpeed(speed);
+			speed = nextBallisticSpeed(speed, m_releaseSpeedFactor, m_releaseSpeedFactor);
 			pitchDist += speed;
 		}
 		m_climbHeight = min(climb, 0.5f * room);
@@ -1465,9 +1467,10 @@ void MissileAIUpdate::orientBallistic(Vector3 *dir) const
 
 //-------------------------------------------------------------------------------------------------
 // The speed after one more frame: it grows by the locomotor's acceleration up to its speed (Engine Improvement
-// switches the locomotor).
+// switches the locomotor), times 'factor' for a releasing missile (D-162, D-215; 'fromFactor': its factor while
+// releasing).
 //-------------------------------------------------------------------------------------------------
-Real MissileAIUpdate::nextBallisticSpeed(Real speed) const
+Real MissileAIUpdate::nextBallisticSpeed(Real speed, Real factor, Real fromFactor) const
 {
 	const Locomotor* loco = getCurLocomotor();
 	if (loco)
@@ -1477,12 +1480,21 @@ Real MissileAIUpdate::nextBallisticSpeed(Real speed) const
 		const Real accel = loco->getMaxAcceleration(state);
 		// Hypersonic @feature one-by-one release (D-162): a releasing missile slows to a fraction of its top speed,
 		// shedding the difference evenly within one second
-		if (m_releaseSpeedFactor < 1.0f)
+		if (factor < 1.0f)
 		{
-			const Real slow = maxSpeed * m_releaseSpeedFactor;
+			const Real slow = maxSpeed * factor;
 			if (speed > slow)
 				return max(slow, speed - (maxSpeed - slow) / (Real)LOGICFRAMES_PER_SECOND);
 			maxSpeed = slow;
+		}
+		// Hypersonic @feature final speed (D-215): after its last release the missile speeds up beyond its top speed,
+		// gaining the difference from its speed while releasing evenly within one second (at least its acceleration)
+		else if (factor > 1.0f)
+		{
+			const Real fast = maxSpeed * factor;
+			if (speed < fast)
+				speed = min(fast, speed + max(accel, (fast - maxSpeed * min(1.0f, fromFactor)) / (Real)LOGICFRAMES_PER_SECOND));
+			return speed;
 		}
 		if (speed < maxSpeed)
 		{
@@ -1507,7 +1519,13 @@ Bool MissileAIUpdate::stepBallisticFlight(BallisticFlight *f, Coord3D *pos) cons
 	if (f->segment == BALLISTIC_ARC && f->param >= 1.0f)
 		return FALSE;
 
-	f->speed = nextBallisticSpeed(f->speed);
+	// Hypersonic @feature final speed (D-215): the factor switches to finalFactor after finalIn more frames
+	Real factor = f->speedFactor;
+	if (f->finalIn > 0)
+		--f->finalIn;
+	else if (f->finalIn == 0)
+		factor = f->finalFactor;
+	f->speed = nextBallisticSpeed(f->speed, factor, f->speedFactor);
 	Real dist = f->speed;
 	for (Int guard = 0; guard < 3 && dist > 0.0f; ++guard)
 	{
@@ -1566,6 +1584,7 @@ void MissileAIUpdate::doBallisticFlightState(Bool advance)
 		m_arcSegment = f.segment;
 		m_arcProgress = f.param;
 		m_arcSpeed = f.speed;
+		m_releaseFinalIn = f.finalIn;	// Hypersonic @feature final speed (D-215)
 	}
 
 	Vector3 step(next.x - here.x, next.y - here.y, next.z - here.z);
@@ -1643,34 +1662,55 @@ void MissileAIUpdate::updateClusterRelease()
 		// owner (D-162): the missile slows down past the apex (nextBallisticSpeed eases it to this fraction of its top
 		// speed within 1 s), so the faster warheads all land before it; the plan below steps that slower flight
 		m_releaseSpeedFactor = min(1.0f, max(0.1f, w->getClusterReleaseCarrierSpeed()));
-		// frames to the landing: it steps once per frame until it is at the end, and detonates on the frame after
-		BallisticFlight f;
-		getBallisticFlight(&f);
-		Coord3D p;
-		UnsignedInt left = 1;
-		while (left < 30000 && stepBallisticFlight(&f, &p))
-			++left;
+		// Hypersonic @feature final speed (D-215 owner): after the last release the missile, now the centre warhead,
+		// speeds up to ClusterReleaseFinalSpeed. The switch is a countdown in its flight state (m_releaseFinalIn), so the
+		// plan steps exactly the flight it will fly. The last release depends on the flight's length (early releases
+		// are squeezed into its first half), which depends on when the speed-up starts: plan without the speed-up, then
+		// again with it starting after the planned last release, until that frame stays the same (at most 8 passes).
+		const Real finalFactor = w->getClusterReleaseFinalSpeed();
+		m_releaseFinalFactor = (finalFactor > 0.0f) ? max(0.1f, finalFactor) : 0.0f;
 		const Real interval = (Real)w->getClusterReleaseInterval();
-		Real start;
-		if (early > 0)
+		Int finalIn = -1;
+		UnsignedInt left = 1;
+		Real start = 0.0f;
+		for (Int pass = 0; ; ++pass)
 		{
-			// early: the first release 'early' into the arc, all within the first half of the remaining flight
-			const Real half = 0.5f * (Real)left;
-			start = min((Real)early, half);
-			m_releaseInterval = interval;
-			if (count > 1 && start + (Real)(count - 1) * interval > half)
-				m_releaseInterval = max(1.0f, (half - start) / (Real)(count - 1));
+			// frames to the landing: it steps once per frame until it is at the end, and detonates on the frame after
+			BallisticFlight f;
+			getBallisticFlight(&f);
+			f.finalIn = finalIn;
+			Coord3D p;
+			left = 1;
+			while (left < 30000 && stepBallisticFlight(&f, &p))
+				++left;
+			if (early > 0)
+			{
+				// early: the first release 'early' into the arc, all within the first half of the remaining flight
+				const Real half = 0.5f * (Real)left;
+				start = min((Real)early, half);
+				m_releaseInterval = interval;
+				if (count > 1 && start + (Real)(count - 1) * interval > half)
+					m_releaseInterval = max(1.0f, (half - start) / (Real)(count - 1));
+			}
+			else
+			{
+				const Real lead = (Real)w->getClusterReleaseLead();
+				const Real need = (Real)(count - 1) * interval + lead;
+				Real scale = 1.0f;
+				if (need > (Real)left && need > 0.0f)
+					scale = (Real)left / need;
+				m_releaseInterval = max(1.0f, interval * scale);
+				start = max(0.0f, (Real)left - lead * scale - (Real)(count - 1) * m_releaseInterval);
+			}
+			if (m_releaseFinalFactor <= 0.0f || pass >= 7)
+				break;
+			// the last release leaves after the step 'lastAt' frames on; the speed-up starts with the step after it
+			const Int lastAt = REAL_TO_INT_FLOOR(start + 0.5f) + REAL_TO_INT_FLOOR((Real)(count - 1) * m_releaseInterval + 0.5f);
+			if (lastAt == finalIn)
+				break;
+			finalIn = lastAt;
 		}
-		else
-		{
-			const Real lead = (Real)w->getClusterReleaseLead();
-			const Real need = (Real)(count - 1) * interval + lead;
-			Real scale = 1.0f;
-			if (need > (Real)left && need > 0.0f)
-				scale = (Real)left / need;
-			m_releaseInterval = max(1.0f, interval * scale);
-			start = max(0.0f, (Real)left - lead * scale - (Real)(count - 1) * m_releaseInterval);
-		}
+		m_releaseFinalIn = finalIn;
 		m_releaseStartFrame = now + (UnsignedInt)REAL_TO_INT_FLOOR(start + 0.5f);
 		m_releaseImpactFrame = now + left;
 		m_releaseTurn = GameLogicRandomValueReal(0.0f, 2.0f * PI);
@@ -2039,12 +2079,14 @@ void MissileAIUpdate::crc( Xfer *xfer )
 	* 9: Hypersonic @feature vertical launch (D-051)
 	* 10: Hypersonic @feature smooth dive (D-090)
 	* 11: Hypersonic @feature missile target reveal (D-143)
-	* 12: Hypersonic @feature one-by-one release (D-162) */
+	* 12: Hypersonic @feature one-by-one release (D-162)
+	* 13: Hypersonic @feature dive OCL (D-182)
+	* 14: Hypersonic @feature final speed (D-215) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 13;
+  const XferVersion currentVersion = 14;
   XferVersion version = currentVersion;
 	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
 	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
@@ -2166,6 +2208,12 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 
 	if( version >= 13 )
 		xfer->xferBool( &m_diveOCLDone );
+
+	if( version >= 14 )
+	{
+		xfer->xferReal( &m_releaseFinalFactor );	// Hypersonic @feature final speed (D-215)
+		xfer->xferInt( &m_releaseFinalIn );
+	}
 
 }
 

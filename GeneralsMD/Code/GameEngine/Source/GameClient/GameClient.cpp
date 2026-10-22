@@ -697,6 +697,16 @@ void GameClient::update()
 							ss = OBJECTSHROUD_CLEAR;
 						}
 					}
+					// Hypersonic @feature (Generals Hypersonic D-213): an object with VisibleToOwnerInFog (the ballistic
+					// missiles: no vision of their own) stays drawn for its owner and allies in fog and shroud; it reveals
+					// nothing. Drawing only: the logic's shroud status is unchanged.
+					if (ss >= OBJECTSHROUD_FOGGED && object->getTemplate()->isVisibleToOwnerInFog())
+					{
+						Player *localPlayer = ThePlayerList->getLocalPlayer();
+						if (localPlayer != nullptr && (object->getControllingPlayer() == localPlayer
+							|| localPlayer->getRelationship(object->getTeam()) == ALLIES))
+							ss = OBJECTSHROUD_CLEAR;
+					}
 					draw->setFullyObscuredByShroud(ss >= OBJECTSHROUD_FOGGED);
 				}
 			}

@@ -135,6 +135,7 @@ const FieldParse ThingTemplate::s_objectFieldParseTable[] =
 	{ "FenceWidth",						INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_fenceWidth ) },
 	{ "FenceXOffset",					INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_fenceXOffset ) },
 	{ "IsBridge",							INI::parseBool,												nullptr,		offsetof( ThingTemplate, m_isBridge ) },
+	{ "VisibleToOwnerInFog",		INI::parseBool,												nullptr,		offsetof( ThingTemplate, m_visibleToOwnerInFog ) },	// Hypersonic @feature (D-213)
 	{ "ArmorSet",							ThingTemplate::parseArmorTemplateSet, nullptr, 0},
 	{ "WeaponSet",						ThingTemplate::parseWeaponTemplateSet,nullptr, 0},
 	{ "VisionRange",					INI::parseReal,												nullptr,		offsetof( ThingTemplate, m_visionRange ) },
@@ -1053,6 +1054,7 @@ ThingTemplate::ThingTemplate() :
 	//m_defaultOwningSide = "";	// unnecessary
 	m_isBuildFacility = FALSE;
 	m_isPrerequisite = FALSE;
+	m_visibleToOwnerInFog = FALSE;	// Hypersonic @feature (D-213)
 	m_placementViewAngle = 0.0f;
 	m_factoryExitWidth = 0.0f;
 	m_factoryExtraBibWidth = 0.0f;

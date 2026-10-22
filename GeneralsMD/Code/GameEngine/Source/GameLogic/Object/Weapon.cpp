@@ -271,6 +271,7 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	// Hypersonic @feature (Generals Hypersonic D-162) the carrier releases its projectile warheads one at a time
 	{ "ClusterReleaseInterval",	INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseInterval) },
 	{ "ClusterReleaseCarrierSpeed",	INI::parsePercentToReal,							nullptr,							offsetof(WeaponTemplate, m_clusterReleaseCarrierSpeed) },
+	{ "ClusterReleaseFinalSpeed",		INI::parsePercentToReal,							nullptr,							offsetof(WeaponTemplate, m_clusterReleaseFinalSpeed) },	// Hypersonic @feature (D-215)
 	{ "ClusterReleaseStart",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseStart) },
 	{ "ClusterReleaseLead",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseLead) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
@@ -382,6 +383,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterReleaseLead						= 0;
 	m_clusterReleaseStart						= 0;
 	m_clusterReleaseCarrierSpeed		= 1.0f;
+	m_clusterReleaseFinalSpeed			= 0.0f;	// Hypersonic @feature (D-215)
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
@@ -711,6 +713,9 @@ Bool WeaponTemplate::solveLeadIntercept(const Coord3D* from, Real speed, Unsigne
 	arcFlight.segment = MissileAIUpdate::BALLISTIC_ARC;
 	arcFlight.param = 0.0f;
 	arcFlight.speed = 0.0f;
+	arcFlight.speedFactor = 1.0f;
+	arcFlight.finalFactor = 0.0f;
+	arcFlight.finalIn = -1;
 	Coord3D arcOffset;
 	arcOffset.zero();
 	Coord3D prevArcPos = targetPos;

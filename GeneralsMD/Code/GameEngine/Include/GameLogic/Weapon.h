@@ -521,6 +521,7 @@ public:
 	UnsignedInt getClusterReleaseLead() const { return m_clusterReleaseLead; }
 	UnsignedInt getClusterReleaseStart() const { return m_clusterReleaseStart; }	///< (D-162) > 0: release early, this long into the arc
 	Real getClusterReleaseCarrierSpeed() const { return m_clusterReleaseCarrierSpeed; }	///< (D-162) carrier's top speed while releasing
+	Real getClusterReleaseFinalSpeed() const { return m_clusterReleaseFinalSpeed; }	///< (D-215) > 0: carrier's top speed after the last release
 	Int getClusterCount() const { return m_clusterCount; }
 	Real getClusterRadius() const { return m_clusterRadius; }
 	const WeaponTemplate* getClusterWeapon() const { return m_clusterWeapon; }
@@ -695,6 +696,7 @@ private:
 	const WeaponTemplate* m_clusterCenterWeapon;			///< post-loaded m_clusterCenterWeaponName
 	UnsignedInt m_clusterReleaseInterval;					///< (D-162) frames between one-by-one releases (0: burst at once)
 	Real m_clusterReleaseCarrierSpeed;						///< (D-162) fraction of its top speed the carrier slows to past the apex (1 = none)
+	Real m_clusterReleaseFinalSpeed;							///< (D-215) fraction of its top speed (may be > 1) the carrier reaches within 1 s after its last release (0 = none)
 	UnsignedInt m_clusterReleaseStart;						///< (D-162) > 0: the first release this many frames after the carrier starts its arc (after climb and pitch-over); 0: past the apex, ClusterReleaseLead before landing
 	UnsignedInt m_clusterReleaseLead;							///< (D-162) frames from the last release to the carrier's own impact
 	Real m_hitChance;																///< (D-147) chance that a hit affects an airborne target without its own HitChanceBehavior (1 = always)

@@ -312,37 +312,61 @@ public:
 			CWy = dx * s + dy * c + dy;
 		}
 
-		// Hypersonic @feature fixed spread pattern (Generals Hypersonic D-152): with PatternScatterWeapon the formation
-		// flies a staggered V: member n is ((n + 1) / 2) x spacing to the side (odd left, even right, as stock) and
-		// n x PATTERN_STAGGER x spacing behind the lead, so they arrive one after another (never two blasts at once, one
-		// warhead killing its neighbour in the air). Each aims at its own spot: its side offset shrunk so the outermost
-		// lies PATTERN_SIDE_FILL, its back offset so the last lies PATTERN_BACK_FILL of that weapon's scatter radius
-		// (Guidance upgrades of the launching player included) from the target. The side order never changes on the
-		// way, so their diving warheads never cross. No random draw (the fired weapon should have no scatter of its
-		// own). Without it: the stock V and convergence below.
+		// Hypersonic @feature fixed spread pattern (Generals Hypersonic D-152, ring D-212): with PatternScatterWeapon each
+		// member aims at its own spot: one at the target, the others evenly on a circle of that weapon's base scatter
+		// radius around it (Guidance does not shrink it: a planned pattern, not a miss). Spots are taken front to back, so member n is
+		// n x PATTERN_STAGGER x spacing behind the lead and lands after (and behind) the ones before it: never two blasts
+		// at once, never a warhead flying over an earlier blast (one warhead killing its neighbour in the air). Each flies
+		// in the lane of its spot's side, widened so the outermost lane is (size / 2) x spacing out, so the warheads
+		// never cross. No random draw (the fired weapon should have no scatter of its own). Without it: the stock V and
+		// convergence below.
+		enum { PATTERN_MAX = 32 };
 		Bool pattern = FALSE;
-		Real patternSide = 0.0f, patternBack = 0.0f;
+		Real patternSpotSide[ PATTERN_MAX ], patternSpotFwd[ PATTERN_MAX ];
+		Real patternLane = 0.0f;
 		Real backX = 0.0f, backY = 0.0f;
 		const Real PATTERN_STAGGER = 1.25f;
-		if( m_patternScatterWeaponName.isNotEmpty() && m_formationSize > 1 && TheWeaponStore != nullptr )
+		if( m_patternScatterWeaponName.isNotEmpty() && m_formationSize > 1 && m_formationSize <= PATTERN_MAX && TheWeaponStore != nullptr )
 		{
-			const Real PATTERN_SIDE_FILL = 0.7f;
-			const Real PATTERN_BACK_FILL = 0.4f;
 			const WeaponTemplate *patternWeapon = TheWeaponStore->findWeaponTemplate( m_patternScatterWeaponName );
 			DEBUG_ASSERTCRASH( patternWeapon != nullptr, ("DeliverPayload: unknown PatternScatterWeapon '%s'", m_patternScatterWeaponName.str()) );
 			Real bx = primary->x - secondary->x;
 			Real by = primary->y - secondary->y;
 			Real len = sqrtf( bx * bx + by * by );
-			Real outerSide = (Real)( m_formationSize / 2 ) * m_formationSpacing;
-			Real outerBack = (Real)( m_formationSize - 1 ) * PATTERN_STAGGER * m_formationSpacing;
-			if( patternWeapon != nullptr && len > 0.0f && outerSide > 0.0f && outerBack > 0.0f )
+			Real outerLane = (Real)( m_formationSize / 2 ) * m_formationSpacing;
+			Real radius = patternWeapon != nullptr ? patternWeapon->getScatterRadius() : 0.0f;	// the base: Guidance does not shrink the pattern (D-212)
+			if( len > 0.0f && outerLane > 0.0f && radius > 0.0f )
 			{
-				Real radius = patternWeapon->getScatterRadiusForSource( primaryObj );
 				pattern = TRUE;
 				backX = bx / len;
 				backY = by / len;
-				patternSide = PATTERN_SIDE_FILL * radius / outerSide;
-				patternBack = PATTERN_BACK_FILL * radius / outerBack;
+				patternLane = outerLane / radius;
+				// the centre spot, then the ring: angle from the flight direction, turned half a step so an even ring
+				// has a flat front (2: left and right; 4: a square; 6: a hexagon with a pair in front)
+				UnsignedInt ring = m_formationSize - 1;
+				patternSpotSide[ 0 ] = 0.0f;
+				patternSpotFwd[ 0 ] = 0.0f;
+				for( UnsignedInt k = 0; k < ring; ++k )
+				{
+					Real angle = ( 2.0f * (Real)k + 1.0f ) * PI / (Real)ring;
+					patternSpotSide[ k + 1 ] = radius * Sin( angle );
+					patternSpotFwd[ k + 1 ] = radius * Cos( angle );
+				}
+				// front to back; one row (same depth) from the positive side to the negative
+				for( UnsignedInt i = 1; i < m_formationSize; ++i )
+				{
+					Real s = patternSpotSide[ i ], f = patternSpotFwd[ i ];
+					Int j = (Int)i - 1;
+					while( j >= 0 && ( patternSpotFwd[ j ] < f - 0.5f
+						|| ( patternSpotFwd[ j ] <= f + 0.5f && patternSpotSide[ j ] < s ) ) )
+					{
+						patternSpotSide[ j + 1 ] = patternSpotSide[ j ];
+						patternSpotFwd[ j + 1 ] = patternSpotFwd[ j ];
+						--j;
+					}
+					patternSpotSide[ j + 1 ] = s;
+					patternSpotFwd[ j + 1 ] = f;
+				}
 			}
 		}
 
@@ -367,22 +391,14 @@ public:
 				offset.y = CWy * offsetMultiplier;
 			}
 
-			// Hypersonic @feature fixed spread pattern (D-152): the staggered V (see above); its aim spot below
-			Coord3D side, back;
-			side.zero();
-			back.zero();
+			// Hypersonic @feature fixed spread pattern (D-152, D-212): the spot's lane, staggered back (see above); its aim
+			// spot below
 			if( pattern )
 			{
-				Real sideDist = (Real)( ( formationIndex + 1 ) / 2 ) * m_formationSpacing;
-				if( formationIndex % 2 == 0 )
-					sideDist = -sideDist;	// even: the CW (right) side, as the stock V
-				side.x = -backY * sideDist;
-				side.y = backX * sideDist;
+				Real sideDist = patternSpotSide[ formationIndex ] * patternLane;
 				Real backDist = (Real)formationIndex * PATTERN_STAGGER * m_formationSpacing;
-				back.x = backX * backDist;
-				back.y = backY * backDist;
-				offset.x = side.x + back.x;
-				offset.y = side.y + back.y;
+				offset.x = -backY * sideDist + backX * backDist;
+				offset.y = backX * sideDist + backY * backDist;
 			}
 
 			Coord3D startPos = *primary;
@@ -399,8 +415,9 @@ public:
 			//moveToPos of the lead plane and that of the relative offset -- determined by the convergenceFactor.
 			if( pattern )
 			{
-				targetPos.x += side.x * patternSide + back.x * patternBack;	// Hypersonic @feature fixed spread pattern (D-152)
-				targetPos.y += side.y * patternSide + back.y * patternBack;
+				// Hypersonic @feature fixed spread pattern (D-152, D-212): its spot (forward = against the back direction)
+				targetPos.x += -backY * patternSpotSide[ formationIndex ] - backX * patternSpotFwd[ formationIndex ];
+				targetPos.y += backX * patternSpotSide[ formationIndex ] - backY * patternSpotFwd[ formationIndex ];
 			}
 			else
 			{

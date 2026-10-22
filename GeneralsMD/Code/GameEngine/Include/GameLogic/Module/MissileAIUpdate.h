@@ -164,8 +164,13 @@ public:
 		Int		segment;
 		Real	param;
 		Real	speed;	///< dist/frame
+		// Hypersonic @feature one-by-one release (D-162, D-215): top speed factor of a releasing missile (1 = none) and,
+		// with finalIn >= 0, the factor it switches to after finalIn more frames (finalIn < 0: never)
+		Real	speedFactor;
+		Real	finalFactor;
+		Int		finalIn;
 	};
-	void getBallisticFlight( BallisticFlight *f ) const { f->segment = m_arcSegment; f->param = m_arcProgress; f->speed = m_arcSpeed; }
+	void getBallisticFlight( BallisticFlight *f ) const { f->segment = m_arcSegment; f->param = m_arcProgress; f->speed = m_arcSpeed; f->speedFactor = m_releaseSpeedFactor; f->finalFactor = m_releaseFinalFactor; f->finalIn = m_releaseFinalIn; }
 	Bool stepBallisticFlight( BallisticFlight *f, Coord3D *pos ) const;	///< one logic frame on; FALSE once it has arrived
 	// Hypersonic @fix (D-048): the missile is placed on its arc directly, so its physics velocity is zero; this is its
 	// true motion (the step it flies in the coming frame, per frame) for the SAM lead solver and the proximity fuse.
@@ -224,6 +229,8 @@ private:
 	UnsignedInt						m_releaseImpactFrame;			///< frame this missile lands on its aim point
 	Real									m_releaseInterval;				///< frames between releases
 	Real									m_releaseSpeedFactor;			///< top speed factor while releasing (1 = none)
+	Real									m_releaseFinalFactor;			///< (D-215) top speed factor once m_releaseFinalIn runs out
+	Int										m_releaseFinalIn;					///< (D-215) frames of flight until then (-1: never)
 	Real									m_releaseTurn;						///< random turn of the warheads' ring
 	Bool									m_diveOCLDone;						///< Hypersonic @feature (D-182) BallisticDiveOCL already created
 
@@ -251,7 +258,7 @@ private:
 	void keepDiveSoundPlaying();										///< Hypersonic @feature dive sound (D-063, D-161)
 	void stopBallisticDiveSound();										///< Hypersonic @feature dive sound (D-063)
 	Real structureClimbHeight();								///< Hypersonic @feature climb over buildings (D-092)
-	Real nextBallisticSpeed(Real speed) const;
+	Real nextBallisticSpeed(Real speed, Real factor, Real fromFactor) const;
 	void getPitchOverPoint(Real dist, Coord3D *pos, Vector3 *tangent) const;
 	void getBallisticFlightPoint(const BallisticFlight &f, Coord3D *pos, Vector3 *tangent) const;
 	void orientBallistic(Vector3 *dir) const;

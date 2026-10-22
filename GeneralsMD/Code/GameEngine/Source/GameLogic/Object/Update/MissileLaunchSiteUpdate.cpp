@@ -33,6 +33,7 @@
 #include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
 #include "GameLogic/Module/MissileLaunchSiteUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
@@ -144,6 +145,7 @@ MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData
 	empty.m_launcherID = INVALID_ID;
 	empty.m_targetID = INVALID_ID;
 	empty.m_targetPos.zero();
+	empty.m_revealID = INVALID_ID;	// Hypersonic @feature D-213
 	for( Int s = 0; s < data->m_siteCount; ++s )
 		m_sites.push_back( empty );
 	m_siteCoverHidden.assign( m_sites.size(), -1 );	// Hypersonic @feature D-199
@@ -428,6 +430,8 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 	site.m_launcherID = launcher->getID();
 	site.m_targetID = target != nullptr ? target->getID() : INVALID_ID;
 	site.m_targetPos = *pos;
+	endSiteReveal( site );	// Hypersonic @feature D-213: none should be left; never two
+	site.m_revealID = createTargetReveal( pos );	// Hypersonic @feature D-213: the reveal starts with the order
 	placeLauncher( launcher, best, 0.0f );
 	startPhase( site, PHASE_EXIT );
 	site.m_framesLeft += delay;	// Hypersonic @feature D-189: waits at the exit first (getLauncherFraction stays 0)
@@ -504,7 +508,7 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 	if( projectile != INVALID_ID )
 	{
 		site.m_munition = nullptr;	// it is on its way
-		startTargetReveal( projectile, &aim );	// Hypersonic @feature D-143
+		handTargetReveal( site, projectile, &aim );	// Hypersonic @feature D-143, D-213
 	}
 
 	// the launcher shows its missile gone (projectile bone feedback)
@@ -512,33 +516,82 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 }
 
 //-------------------------------------------------------------------------------------------------
-// Hypersonic @feature missile target reveal (Generals Hypersonic D-143): a vision object for the facility's player at
-// the missile's aim point (before scatter; radius and stealth rules are the object's INI). The missile ends it
-// TargetRevealLinger after it is gone (MissileAIUpdate::endTargetReveal); the object's own DeletionUpdate lifetime is
-// only a safety limit.
+// Hypersonic @feature missile target reveal (Generals Hypersonic D-143, D-213): a vision object for the facility's player
+// at the aim point (before scatter; radius and stealth rules are the object's INI), from the launch order on. The
+// missile takes it over when it leaves the launcher and ends it TargetRevealLinger after it is gone
+// (MissileAIUpdate::endTargetReveal); a launch that never fires ends it the same way (endSiteReveal). The object's own
+// DeletionUpdate lifetime is only a safety limit.
 //-------------------------------------------------------------------------------------------------
-void MissileLaunchSiteUpdate::startTargetReveal( ObjectID projectileID, const Coord3D *aim )
+ObjectID MissileLaunchSiteUpdate::createTargetReveal( const Coord3D *pos )
 {
 	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
-	if( data->m_targetRevealName.isEmpty() || aim == nullptr )
-		return;
+	if( data->m_targetRevealName.isEmpty() || pos == nullptr )
+		return INVALID_ID;
 	const ThingTemplate *tmpl = TheThingFactory->findTemplate( data->m_targetRevealName );
 	Player *player = getObject()->getControllingPlayer();
-	Object *projectile = TheGameLogic->findObjectByID( projectileID );
-	if( tmpl == nullptr || player == nullptr || projectile == nullptr )
-		return;
-	const AIUpdateInterface *ai = projectile->getAI();
-	MissileAIUpdate *missileAI = ai != nullptr ? const_cast<MissileAIUpdate *>( ai->getMissileAIUpdate() ) : nullptr;
-	if( missileAI == nullptr )
-		return;	// nothing would end it
-
+	if( tmpl == nullptr || player == nullptr )
+		return INVALID_ID;
 	Object *reveal = TheThingFactory->newObject( tmpl, player->getDefaultTeam() );
 	if( reveal == nullptr )
+		return INVALID_ID;
+	Coord3D groundPos = *pos;
+	groundPos.z = TheTerrainLogic->getGroundHeight( groundPos.x, groundPos.y );
+	reveal->setPosition( &groundPos );
+	return reveal->getID();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-213): the missile left the launcher: it takes over the site's reveal (moved to where it was
+// actually fired, a named target may have moved since the order; created now if the order made none).
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::handTargetReveal( Site &site, ObjectID projectileID, const Coord3D *aim )
+{
+	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
+	Object *projectile = TheGameLogic->findObjectByID( projectileID );
+	const AIUpdateInterface *ai = projectile != nullptr ? projectile->getAI() : nullptr;
+	MissileAIUpdate *missileAI = ai != nullptr ? const_cast<MissileAIUpdate *>( ai->getMissileAIUpdate() ) : nullptr;
+	if( missileAI == nullptr || aim == nullptr )
+	{
+		endSiteReveal( site );	// nothing would end it
 		return;
-	Coord3D pos = *aim;
-	pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
-	reveal->setPosition( &pos );
+	}
+	Object *reveal = site.m_revealID != INVALID_ID ? TheGameLogic->findObjectByID( site.m_revealID ) : nullptr;
+	site.m_revealID = INVALID_ID;
+	if( reveal == nullptr || reveal->isDestroyed() )
+	{
+		ObjectID id = createTargetReveal( aim );
+		reveal = id != INVALID_ID ? TheGameLogic->findObjectByID( id ) : nullptr;
+		if( reveal == nullptr )
+			return;
+	}
+	else
+	{
+		Coord3D groundPos = *aim;
+		groundPos.z = TheTerrainLogic->getGroundHeight( groundPos.x, groundPos.y );
+		reveal->setPosition( &groundPos );
+	}
 	missileAI->setTargetReveal( reveal->getID(), data->m_targetRevealLingerFrames );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-213): the site's launch ends without a missile in flight: its reveal ends TargetRevealLinger
+// from now, as after an impact.
+//-------------------------------------------------------------------------------------------------
+void MissileLaunchSiteUpdate::endSiteReveal( Site &site )
+{
+	if( site.m_revealID == INVALID_ID )
+		return;
+	Object *reveal = TheGameLogic->findObjectByID( site.m_revealID );
+	site.m_revealID = INVALID_ID;
+	if( reveal == nullptr || reveal->isDestroyed() )
+		return;
+	const UnsignedInt linger = getMissileLaunchSiteUpdateModuleData()->m_targetRevealLingerFrames;
+	static const NameKeyType key_DeletionUpdate = NAMEKEY( "DeletionUpdate" );
+	DeletionUpdate *deletion = (DeletionUpdate *)reveal->findUpdateModule( key_DeletionUpdate );
+	if( deletion != nullptr && linger > 0 )
+		deletion->setLifetimeRange( linger, linger );
+	else
+		TheGameLogic->destroyObject( reveal );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -672,6 +725,7 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 		site.m_launcherID = INVALID_ID;
 		site.m_targetID = INVALID_ID;
 		site.m_framesLeft = data->m_regenerateFrames;
+		endSiteReveal( site );	// Hypersonic @feature D-213
 		cookOff( lost, &lostPos );	// last: the blast may kill the facility, which resets the sites
 		return;
 	}
@@ -686,6 +740,7 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 		site.m_launcherID = INVALID_ID;
 		site.m_targetID = INVALID_ID;
 		site.m_framesLeft = data->m_regenerateFrames;
+		endSiteReveal( site );	// Hypersonic @feature D-213
 		cookOff( lost, &lostPos );
 		return;
 	}
@@ -758,6 +813,7 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 			TheGameLogic->destroyObject( launcher );
 			site.m_launcherID = INVALID_ID;
 			site.m_targetID = INVALID_ID;
+			endSiteReveal( site );	// Hypersonic @feature D-213: no missile in flight (one brought back, or already handed over)
 			site.m_state = site.m_munition != nullptr ? SITE_LOADED : SITE_EMPTY;
 			site.m_framesLeft = 0;
 			break;
@@ -964,6 +1020,7 @@ void MissileLaunchSiteUpdate::killOutsideLaunchers( Bool silently )
 		it->m_launcherID = INVALID_ID;
 		it->m_munition = nullptr;
 		it->m_state = SITE_EMPTY;
+		endSiteReveal( *it );	// Hypersonic @feature D-213
 	}
 	m_magazine.clear();
 	for( size_t i = 0; i < lost.size(); ++i )
@@ -996,6 +1053,13 @@ void MissileLaunchSiteUpdate::onCapture( Player *oldOwner, Player *newOwner )
 		Object *launcher = it->m_launcherID != INVALID_ID ? TheGameLogic->findObjectByID( it->m_launcherID ) : nullptr;
 		if( launcher != nullptr && newOwner != nullptr )
 			launcher->setTeam( newOwner->getDefaultTeam() );
+		// Hypersonic @feature (D-213): a launch under way keeps its reveal, now for the new owner (a fresh object: a
+		// team change alone would not redo its vision)
+		if( it->m_revealID != INVALID_ID )
+		{
+			endSiteReveal( *it );
+			it->m_revealID = createTargetReveal( &it->m_targetPos );
+		}
 	}
 	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
 }
@@ -1017,7 +1081,7 @@ static void xferTemplate( Xfer *xfer, const ThingTemplate **tmpl )
 // ------------------------------------------------------------------------------------------------
 /** Magazine, sites and timers, shared by crc and xfer */
 // ------------------------------------------------------------------------------------------------
-void MissileLaunchSiteUpdate::xferState( Xfer *xfer )
+void MissileLaunchSiteUpdate::xferState( Xfer *xfer, XferVersion version )
 {
 	// magazine, oldest first
 	UnsignedShort storedCount = (UnsignedShort)m_magazine.size();
@@ -1046,6 +1110,10 @@ void MissileLaunchSiteUpdate::xferState( Xfer *xfer )
 		xfer->xferObjectID( &site.m_launcherID );
 		xfer->xferObjectID( &site.m_targetID );
 		xfer->xferCoord3D( &site.m_targetPos );
+		if( version >= 2 )
+			xfer->xferObjectID( &site.m_revealID );	// Hypersonic @feature D-213
+		else if( xfer->getXferMode() == XFER_LOAD )
+			site.m_revealID = INVALID_ID;
 	}
 
 	xfer->xferUnsignedInt( &m_nextLaunchFrame );
@@ -1063,20 +1131,21 @@ void MissileLaunchSiteUpdate::crc( Xfer *xfer )
 	UpdateModule::crc( xfer );
 
 	// magazine, sites and timers
-	xferState( xfer );
+	xferState( xfer, 2 );
 
 }
 
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: Hypersonic @feature D-213 the sites' target reveal */
 // ------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1084,7 +1153,7 @@ void MissileLaunchSiteUpdate::xfer( Xfer *xfer )
 	UpdateModule::xfer( xfer );
 
 	// magazine, sites and timers
-	xferState( xfer );
+	xferState( xfer, version );
 
 }
 

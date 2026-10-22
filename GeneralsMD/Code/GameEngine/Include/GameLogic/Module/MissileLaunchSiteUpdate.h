@@ -43,9 +43,10 @@
 //         launcher (TEL or silo gate killed while it still carries the missile, also when the facility dies and takes
 //         it along) detonates the cook-off weapon at the launcher with CookOffChance (one logic-random roll per missile).
 //         Missiles inside the facility, or a launcher removed silently (sold), never cook off.
-//         Hypersonic @feature target reveal (D-143): every missile that leaves a launcher creates TargetRevealObject
-//         (an invisible vision object) at its aim point for the facility's player; the missile ends it
-//         TargetRevealLinger after it lands or is shot down (MissileAIUpdate::setTargetReveal).
+//         Hypersonic @feature target reveal (D-143, D-213): every launch order creates TargetRevealObject (an invisible
+//         vision object) at its aim point for the facility's player; the missile takes it over when it leaves the
+//         launcher and ends it TargetRevealLinger after it lands or is shot down (MissileAIUpdate::setTargetReveal). A
+//         launch that never fires (launcher lost, missile brought back) ends it TargetRevealLinger after that.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
@@ -165,6 +166,7 @@ private:
 		ObjectID							m_launcherID;		///< the TEL / gate object while out
 		ObjectID							m_targetID;			///< target object, if the launch named one
 		Coord3D								m_targetPos;		///< target position at the launch order
+		ObjectID							m_revealID;			///< Hypersonic @feature D-213: target reveal from the order until the missile takes it
 	};
 
 	Int findMunitionIndex( const ThingTemplate *munition ) const;
@@ -179,10 +181,12 @@ private:
 	void killOutsideLaunchers( Bool silently );
 	Real getLauncherFraction( const Site &site ) const;	///< where placeLauncher puts it this phase (exit 0 .. pad 1)
 	void cookOff( const ThingTemplate *munition, const Coord3D *pos );	///< Hypersonic @feature D-142
-	void startTargetReveal( ObjectID projectileID, const Coord3D *aim );	///< Hypersonic @feature D-143
+	ObjectID createTargetReveal( const Coord3D *pos );	///< Hypersonic @feature D-143, D-213
+	void handTargetReveal( Site &site, ObjectID projectileID, const Coord3D *aim );	///< Hypersonic @feature D-213
+	void endSiteReveal( Site &site );	///< Hypersonic @feature D-213
 	void updateGateLook( const Site &site, Object *launcher ) const;	///< Hypersonic @feature D-199
 	void updateSiteCovers();	///< Hypersonic @feature D-199
-	void xferState( Xfer *xfer );
+	void xferState( Xfer *xfer, XferVersion version );
 
 	std::vector<const ThingTemplate*>	m_munitions;	///< resolved m_munitionNames
 	std::vector<const ThingTemplate*>	m_launchers;	///< resolved m_launcherNames, same order
