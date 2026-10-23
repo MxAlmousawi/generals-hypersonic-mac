@@ -173,6 +173,8 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "PrimaryDamageRadius",			INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_primaryDamageRadius) },
 	{ "SecondaryDamage",					INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_secondaryDamage) },
 	{ "SecondaryDamageRadius",		INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_secondaryDamageRadius) },
+	{ "TertiaryDamage",					INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_tertiaryDamage) },	// Hypersonic @feature third ring (Generals Hypersonic D-222)
+	{ "TertiaryDamageRadius",		INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_tertiaryDamageRadius) },	// Hypersonic @feature (D-222)
 	{ "ShockWaveAmount",					INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_shockWaveAmount) },
 	{ "ShockWaveRadius",					INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_shockWaveRadius) },
 	{ "ShockWaveTaperOff",				INI::parseReal,													nullptr,							offsetof(WeaponTemplate, m_shockWaveTaperOff) },
@@ -294,6 +296,8 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_primaryDamageRadius						= 0.0f;
 	m_secondaryDamage								= 0.0f;
 	m_secondaryDamageRadius					= 0.0f;
+	m_tertiaryDamage								= 0.0f;	// Hypersonic @feature (D-222) off
+	m_tertiaryDamageRadius						= 0.0f;	// Hypersonic @feature (D-222) off
 	m_attackRange										= 0.0f;
 	m_minimumAttackRange						= 0.0f;
 	m_requestAssistRange						= 0.0f;
@@ -1050,6 +1054,19 @@ Real WeaponTemplate::getSecondaryDamage(const WeaponBonus& bonus) const
 Real WeaponTemplate::getSecondaryDamageRadius(const WeaponBonus& bonus) const
 {
 	return m_secondaryDamageRadius * bonus.getField(WeaponBonus::RADIUS);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature third ring (Generals Hypersonic D-222): the same DAMAGE and RADIUS bonuses as the secondary
+Real WeaponTemplate::getTertiaryDamage(const WeaponBonus& bonus) const
+{
+	return m_tertiaryDamage * bonus.getField(WeaponBonus::DAMAGE);
+}
+
+//-------------------------------------------------------------------------------------------------
+Real WeaponTemplate::getTertiaryDamageRadius(const WeaponBonus& bonus) const
+{
+	return m_tertiaryDamageRadius * bonus.getField(WeaponBonus::RADIUS);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2135,12 +2152,20 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 		Real secondaryRadius = getSecondaryDamageRadius(bonus);
 		Real primaryDamage = getPrimaryDamage(bonus);
 		Real secondaryDamage = getSecondaryDamage(bonus);
+		// Hypersonic @feature third ring (Generals Hypersonic D-222): beyond the secondary radius, within this one
+		Real tertiaryRadius = getTertiaryDamageRadius(bonus);
+		Real tertiaryDamage = getTertiaryDamage(bonus);
 		Int affects = getAffectsMask();
 
 		DEBUG_ASSERTCRASH(secondaryRadius >= primaryRadius || secondaryRadius == 0.0f, ("secondary radius should be >= primary radius (or zero)"));
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+		Real tertiaryInnerSqr = sqr(radius);	// Hypersonic @feature (D-222): the third ring starts where the others end
+		if (tertiaryRadius > radius)
+			radius = tertiaryRadius;
+		else
+			tertiaryRadius = 0.0f;
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);
@@ -2299,6 +2324,8 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			// note, don't bother with damage multipliers here...
 			// that's handled internally by the attemptDamage() method.
 			damageInfo.in.m_amount = (curVictimDistSqr <= primaryRadiusSqr) ? primaryDamage : secondaryDamage;
+			if (tertiaryRadius > 0.0f && curVictimDistSqr > tertiaryInnerSqr)
+				damageInfo.in.m_amount = tertiaryDamage;	// Hypersonic @feature third ring (D-222)
 
 			if( killSelf )
 			{
@@ -3739,7 +3766,8 @@ Bool Weapon::isDamageWeapon() const
 
 	//Use no bonus
 	WeaponBonus whoCares;
-	if( m_template->getPrimaryDamage( whoCares ) > 0.0f || m_template->getSecondaryDamage( whoCares ) > 0.0f )
+	if( m_template->getPrimaryDamage( whoCares ) > 0.0f || m_template->getSecondaryDamage( whoCares ) > 0.0f
+		|| m_template->getTertiaryDamage( whoCares ) > 0.0f )	// Hypersonic @feature (D-222)
 	{
 		return TRUE;
 	}

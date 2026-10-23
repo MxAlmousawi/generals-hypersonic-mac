@@ -28,6 +28,8 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#define DEFINE_DEATH_NAMES	// Hypersonic D-228: NoFuelDeathType
+
 #include "Common/GameAudio.h"
 #include "Common/Thing.h"
 #include "Common/ThingTemplate.h"
@@ -106,6 +108,9 @@ MissileAIUpdateModuleData::MissileAIUpdateModuleData()
 	m_ballisticDiveBulge = 0.25f;	// D-197: 25% = the D-060 half-parabola
 	m_diveCurve = FALSE;
 	m_climbOverStructures = 0.0f;
+	m_retargetRange = 0.0f;					// Hypersonic D-228: stock
+	m_noFuelDeathType = DEATH_NONE;	// Hypersonic D-228: stock
+	m_terminalTurnBoost = 0.0f;			// Hypersonic D-228: stock
 }
 
 //-----------------------------------------------------------------------------
@@ -157,6 +162,10 @@ void MissileAIUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "DiveCurve",								INI::parseBool,						nullptr, offsetof( MissileAIUpdateModuleData, m_diveCurve ) },
 		// Hypersonic @feature climb over buildings (Generals Hypersonic D-092)
 		{ "ClimbOverStructures",			INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_climbOverStructures ) },
+		// Hypersonic @feature retarget, battery failure, terminal steering (Generals Hypersonic D-228)
+		{ "RetargetRange",						INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_retargetRange ) },
+		{ "NoFuelDeathType",					INI::parseIndexList,			TheDeathNames, offsetof( MissileAIUpdateModuleData, m_noFuelDeathType ) },
+		{ "TerminalTurnBoost",				INI::parseReal,						nullptr, offsetof( MissileAIUpdateModuleData, m_terminalTurnBoost ) },
     { nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -215,6 +224,7 @@ MissileAIUpdate::MissileAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_releaseFinalFactor = 0.0f;
 	m_releaseFinalIn = -1;
 	m_diveOCLDone = FALSE;
+	m_lastTargetPos.zero();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -421,6 +431,7 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 
   setCurrentVictim( victim );/// extending access to the victim via the parent class
 	m_prevPos = *getObject()->getPosition();
+	m_lastTargetPos = m_originalTargetPos;	// Hypersonic @feature retarget (D-228)
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -667,6 +678,9 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 			return;
 		}
 
+		if( dieOfNoFuel() )	// Hypersonic @feature battery failure (D-228)
+			return;
+
 		if (curLoco)
 		{
 			curLoco->setMaxAcceleration(0);
@@ -682,6 +696,17 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 			curLoco->setMaxTurnRate(turnOK ? BIGNUM : 0);
 		}
 	}
+
+	// Hypersonic @feature retarget (D-228): the chased object died, so fly at a new one (or its last spot) before the
+	// lock and dive checks below look at the goal
+	if( d->m_retargetRange > 0.0f && m_isTrackingTarget && isTrackedTargetGone() )
+	{
+		airborneTargetGone();
+		if( m_state != ATTACK_NOTURN && m_state != ATTACK )
+			return;
+	}
+	updateLastTargetPos();
+	applyTerminalTurnBoost( turnOK );
 
 	if (d->m_lockDistance > 0)
 	{
@@ -772,7 +797,7 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 
 	// If I was fired at a flyer and have lost target (most likely they died), then I need to do something better
 	// than cloverleaf around their last spot.
-	if( m_isTrackingTarget && (getGoalObject() == nullptr) )
+	if( m_isTrackingTarget && isTrackedTargetGone() )	// Hypersonic (D-228): = goal object gone for stock modules
 		airborneTargetGone();
 }
 
@@ -856,10 +881,23 @@ void MissileAIUpdate::doKillState()
 			return;
 		}
 
+		if( dieOfNoFuel() )	// Hypersonic @feature battery failure (D-228)
+			return;
+
 		// srj sez: killstate missiles should not be allowed to live forever.
 		airborneTargetGone();
 		return;
 	}
+
+	// Hypersonic @feature retarget (D-228): the chased object died during the final homing; a new target goes back to
+	// ATTACK (return, so BRAKING is not set again), its last spot stays in KILL as a position shot
+	if( getMissileAIUpdateModuleData()->m_retargetRange > 0.0f && m_isTrackingTarget && isTrackedTargetGone() )
+	{
+		airborneTargetGone();
+		if( m_state != KILL )
+			return;
+	}
+	updateLastTargetPos();
 
 	/* Kill state uses the OBJECT_STATUS_BRAKING, which is a flag to the locomotor to
 		"Cheat" and move directly towards the target.  This ensures that the missile will hit.
@@ -898,7 +936,7 @@ void MissileAIUpdate::doKillState()
 	}
 	// If I was fired at a flyer and have lost target (most likely they died), then I need to do something better
 	// than cloverleaf around their last spot.
-	if( m_isTrackingTarget && (getGoalObject() == nullptr) )
+	if( m_isTrackingTarget && isTrackedTargetGone() )	// Hypersonic (D-228): = goal object gone for stock modules
 		airborneTargetGone();
 }
 
@@ -923,6 +961,9 @@ void MissileAIUpdate::doLeadInterceptState(Bool turnOK)
 			detonate();
 			return;
 		}
+
+		if( dieOfNoFuel() )	// Hypersonic @feature battery failure (D-228)
+			return;
 
 		if (curLoco)
 		{
@@ -1853,6 +1894,10 @@ void MissileAIUpdate::doDeadState()
  */
 UpdateSleepTime MissileAIUpdate::update()
 {
+	// Hypersonic @feature terminal steering (D-228): the boost is worked out anew each frame (applyTerminalTurnBoost)
+	if( getMissileAIUpdateModuleData()->m_terminalTurnBoost > 1.0f && getCurLocomotor() )
+		getCurLocomotor()->setTurnRateBoost( 1.0f );
+
 	Coord3D newPos = *getObject()->getPosition();
 	if (m_noTurnDistLeft > 0.0f && m_state >= IGNITION)
 	{
@@ -1883,6 +1928,7 @@ UpdateSleepTime MissileAIUpdate::update()
 				// target dies I can do something cool.
 				m_victimID = victim->getID();
 				m_isLeadIntercept = FALSE; // Hypersonic: decoyed, chase the decoy the stock way
+				m_lastTargetPos = m_originalTargetPos;	// Hypersonic @feature retarget (D-228)
 			}
 		}
 	}
@@ -2004,10 +2050,172 @@ Also determines whether objects are blocked, and if so, if they are stuck.  jba.
 //-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::airborneTargetGone()
 {
+	// Hypersonic @feature retarget (Generals Hypersonic D-228): a chasing missile with RetargetRange and fuel left flies
+	// at the nearest valid enemy instead (it keeps the fuel it has left); with none it becomes a position shot at the
+	// dead target's last spot (it detonates at the lock or on the ground there). Not for a SAM lead pursuit, an arc or
+	// a decoyed (no damage) missile, and not once it has detonated (KILL_SELF / DEAD).
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	if( d->m_retargetRange > 0.0f && m_isTrackingTarget && !m_isLeadIntercept && !m_isBallistic && !m_noDamage
+		&& TheGameLogic->getFrame() < m_fuelExpirationDate
+		&& (m_state == ATTACK_NOTURN || m_state == ATTACK || m_state == KILL) )
+	{
+		Object *target = findRetarget();
+		if( target != nullptr )
+		{
+			getStateMachine()->setGoalPosition( target->getPosition() );
+			aiMoveToObject( target, CMD_FROM_AI );
+			m_victimID = target->getID();
+			m_isTrackingTarget = TRUE;
+			m_originalTargetPos = *target->getPosition();
+			m_lastTargetPos = m_originalTargetPos;
+			m_diveCurveStart = 0.0f;	// the D-090 dive curve starts anew toward the new target
+			getObject()->clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_BRAKING ) );
+			if( m_state == KILL )
+				switchToState( ATTACK );
+			setCurrentVictim( target );
+		}
+		else
+		{
+			// as projectileNowJammed: drop the goal object and move to a position
+			getStateMachine()->setGoalObject( nullptr );
+			aiMoveToPosition( &m_lastTargetPos, CMD_FROM_AI );
+			m_isTrackingTarget = FALSE;
+			m_victimID = INVALID_ID;
+			m_originalTargetPos = m_lastTargetPos;
+			setCurrentVictim( nullptr );
+		}
+		return;
+	}
+
 	// I would really love it if this could retarget, but all of the targeting and legality is done
 	// by the Weapon that fired me.  The safest thing for me to do in this state is to just run out of gas.
 	m_fuelExpirationDate = TheGameLogic->getFrame();
 	switchToState(KILL_SELF);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature retarget (D-228): the chased object no longer exists or, with RetargetRange, is dead (still in
+// its death animation). Without RetargetRange this is the stock test (goal object gone).
+//-------------------------------------------------------------------------------------------------
+Bool MissileAIUpdate::isTrackedTargetGone() const
+{
+	const Object *goal = getStateMachine()->getGoalObject();
+	if( goal == nullptr )
+		return TRUE;
+	return getMissileAIUpdateModuleData()->m_retargetRange > 0.0f && goal->isEffectivelyDead();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature retarget (D-228): the nearest living enemy vehicle, infantry or structure within RetargetRange of
+// the missile (2D), not airborne, not a projectile, not unattackable, not inside a container, not undetected stealth.
+// Fog and shroud are not checked (owner rule: the nearest target). nullptr = none.
+//-------------------------------------------------------------------------------------------------
+Object *MissileAIUpdate::findRetarget() const
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	const Object *me = getObject();
+
+	PartitionFilterRelationship filterEnemies( me, PartitionFilterRelationship::ALLOW_ENEMIES );
+	PartitionFilterAlive filterAlive;
+	PartitionFilterSameMapStatus filterMapStatus( me );
+	PartitionFilterStealthedAndUndetected filterStealth( me, FALSE );
+	PartitionFilter *filters[] = { &filterEnemies, &filterAlive, &filterMapStatus, &filterStealth, nullptr };
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( me, d->m_retargetRange, FROM_BOUNDINGSPHERE_2D, filters, ITER_SORTED_NEAR_TO_FAR );
+	MemoryPoolObjectHolder hold( iter );
+
+	for( Object *other = iter->first(); other; other = iter->next() )
+	{
+		if( !other->isKindOf( KINDOF_VEHICLE ) && !other->isKindOf( KINDOF_INFANTRY ) && !other->isKindOf( KINDOF_STRUCTURE ) )
+			continue;
+		if( other->isKindOf( KINDOF_PROJECTILE ) || other->isKindOf( KINDOF_UNATTACKABLE ) )
+			continue;
+		if( other->isAirborneTarget() || other->isContained() )
+			continue;
+		return other;
+	}
+	return nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature retarget (D-228): remember where the living chased object is (the spot to dive onto if it dies
+// and nothing else is in range).
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::updateLastTargetPos()
+{
+	if( getMissileAIUpdateModuleData()->m_retargetRange <= 0.0f || !m_isTrackingTarget )
+		return;
+	const Object *goal = getGoalObject();
+	if( goal != nullptr && !goal->isEffectivelyDead() )
+		m_lastTargetPos = *goal->getPosition();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature battery failure (D-228): out of fuel with a NoFuelDeathType, the missile is killed with it (its
+// death modules show the failure, e.g. an intact falling model) instead of going limp. FALSE = stock (no death type).
+//-------------------------------------------------------------------------------------------------
+Bool MissileAIUpdate::dieOfNoFuel()
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	if( d->m_noFuelDeathType == DEATH_NONE )
+		return FALSE;
+
+	Object *obj = getObject();
+	m_isArmed = FALSE;	// a contact later this frame must not detonate the dead drone
+	stopBallisticDiveSound();
+	tossExhaust();
+	switchToState( DEAD );
+	if( !obj->isEffectivelyDead() )
+		obj->kill( DAMAGE_UNRESISTABLE, d->m_noFuelDeathType );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature terminal steering (D-228): within DistanceToTargetBeforeDiving, raise the locomotor's turn rate
+// (up to TerminalTurnBoost x) to 1.25 x the rate that curves the missile onto its aim point: a circle through the
+// missile, tangent to its nose, reaches a point at distance 'dist' and angle 'a' off the nose with the turn rate
+// 2 x speed x sin(a) / dist (a point behind it counts as sin = 1). A target that dodges inside the normal turn circle
+// is so curved onto instead of circled. The factor is reset to 1 each frame in update().
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::applyTerminalTurnBoost(Bool turnOK)
+{
+	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+	Locomotor* curLoco = getCurLocomotor();
+	if( d->m_terminalTurnBoost <= 1.0f || curLoco == nullptr || !turnOK || d->m_diveDistance <= 0.0f )
+		return;
+
+	Object *obj = getObject();
+	Coord3D aim;
+	const Object *goalObj = m_isTrackingTarget ? getGoalObject() : nullptr;
+	if( goalObj != nullptr )
+		goalObj->getGeometryInfo().getCenterPosition( *goalObj->getPosition(), aim );
+	else
+		aim = *getGoalPosition();
+
+	const Coord3D *pos = obj->getPosition();
+	const Real dx = aim.x - pos->x;
+	const Real dy = aim.y - pos->y;
+	const Real dz = aim.z - pos->z;
+	if( dx * dx + dy * dy > d->m_diveDistance * d->m_diveDistance )
+		return;
+	const Real dist = sqrtf( dx * dx + dy * dy + dz * dz );
+
+	const PhysicsBehavior *physics = obj->getPhysics();
+	const Real speed = physics ? physics->getVelocityMagnitude() : 0.0f;	// per frame
+	const Real base = curLoco->getMaxTurnRate( obj->getBodyModule()->getDamageState() );	// boost is 1 here
+	if( dist < 1.0f || speed <= 0.0f || base <= 0.0f )
+		return;
+
+	Vector3 nose = obj->getTransformMatrix()->Get_X_Vector();
+	nose.Normalize();
+	const Real cosA = ( nose.X * dx + nose.Y * dy + nose.Z * dz ) / dist;
+	const Real sinA = cosA <= 0.0f ? 1.0f : sqrtf( max( 0.0f, 1.0f - cosA * cosA ) );
+
+	const Real needed = 1.25f * 2.0f * speed * sinA / dist;
+	Real factor = needed / base;
+	if( factor > d->m_terminalTurnBoost )
+		factor = d->m_terminalTurnBoost;
+	if( factor > 1.0f )
+		curLoco->setTurnRateBoost( factor );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2081,12 +2289,13 @@ void MissileAIUpdate::crc( Xfer *xfer )
 	* 11: Hypersonic @feature missile target reveal (D-143)
 	* 12: Hypersonic @feature one-by-one release (D-162)
 	* 13: Hypersonic @feature dive OCL (D-182)
-	* 14: Hypersonic @feature final speed (D-215) */
+	* 14: Hypersonic @feature final speed (D-215)
+	* 15: Hypersonic @feature retarget (D-228) */
 // ------------------------------------------------------------------------------------------------
 void MissileAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 14;
+  const XferVersion currentVersion = 15;
   XferVersion version = currentVersion;
 	// Hypersonic: the CRC (AIUpdateInterface::crc runs this xfer) keeps the stock version 6 layout while lead pursuit
 	// and the ballistic arc (D-042) are off, so games and replays without them CRC exactly as before; saves always use
@@ -2214,6 +2423,11 @@ void MissileAIUpdate::xfer( Xfer *xfer )
 		xfer->xferReal( &m_releaseFinalFactor );	// Hypersonic @feature final speed (D-215)
 		xfer->xferInt( &m_releaseFinalIn );
 	}
+
+	if( version >= 15 )
+		xfer->xferCoord3D( &m_lastTargetPos );	// Hypersonic @feature retarget (D-228)
+	else if( xfer->getXferMode() == XFER_LOAD )
+		m_lastTargetPos = m_originalTargetPos;
 
 }
 

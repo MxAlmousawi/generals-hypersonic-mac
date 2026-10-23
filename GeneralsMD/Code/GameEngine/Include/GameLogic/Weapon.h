@@ -429,6 +429,8 @@ public:
 	Real getPrimaryDamageRadius(const WeaponBonus& bonus) const;
 	Real getSecondaryDamage(const WeaponBonus& bonus) const;
 	Real getSecondaryDamageRadius(const WeaponBonus& bonus) const;
+	Real getTertiaryDamage(const WeaponBonus& bonus) const;				///< Hypersonic @feature third ring (Generals Hypersonic D-222)
+	Real getTertiaryDamageRadius(const WeaponBonus& bonus) const;	///< Hypersonic @feature third ring (Generals Hypersonic D-222)
 	Int getPreAttackDelay(const WeaponBonus& bonus) const;
 	Bool isContactWeapon() const;
 
@@ -611,6 +613,8 @@ private:
 	Real m_primaryDamageRadius;							///< primary damage radius range
 	Real m_secondaryDamage;									///< secondary damage amount
 	Real m_secondaryDamageRadius;						///< secondary damage radius range
+	Real m_tertiaryDamage;									///< Hypersonic @feature (D-222) outer ring damage, beyond the secondary radius (0 = off)
+	Real m_tertiaryDamageRadius;						///< Hypersonic @feature (D-222) outer ring radius (0 = off)
 	Real m_shockWaveAmount;									///( How much shockwave generated
 	Real m_shockWaveRadius;									///( How far shockwave effect affects objects
 	Real m_shockWaveTaperOff;								///( How much shockwave is left at the tip of the shockwave radius

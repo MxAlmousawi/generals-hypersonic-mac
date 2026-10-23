@@ -41,7 +41,9 @@
 #include "GameClient/Display.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/Mouse.h"
+#include "GameClient/View.h"	// Hypersonic @feature (D-223) TheTacticalView
 
+#include "GameLogic/GameLogic.h"	// Hypersonic @fix (D-223) isInShellGame
 #include "GameLogic/ScriptEngine.h"
 
 #include "GameNetwork/IPEnumeration.h"
@@ -884,6 +886,70 @@ Bool OptionPreferences::getShowMoneyPerMinute() const
 		return TRUE;
 	}
 	return FALSE;
+}
+
+// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223)
+static const Real s_cameraZoomOutChoices[] = { 310.0f, 550.0f, 650.0f, 750.0f, 850.0f };
+enum { CAMERA_ZOOM_OUT_CHOICES = sizeof( s_cameraZoomOutChoices ) / sizeof( s_cameraZoomOutChoices[0] ), CAMERA_ZOOM_OUT_DEFAULT = 1 };
+
+Int OptionPreferences::getCameraZoomOutChoiceCount()
+{
+	return CAMERA_ZOOM_OUT_CHOICES;
+}
+
+Real OptionPreferences::getCameraZoomOutChoice( Int index )
+{
+	if( index < 0 || index >= CAMERA_ZOOM_OUT_CHOICES )
+		index = CAMERA_ZOOM_OUT_DEFAULT;
+	return s_cameraZoomOutChoices[ index ];
+}
+
+Int OptionPreferences::getCameraZoomOutDefaultIndex()
+{
+	return CAMERA_ZOOM_OUT_DEFAULT;
+}
+
+Int OptionPreferences::findCameraZoomOutIndex( Real height )
+{
+	Int best = CAMERA_ZOOM_OUT_DEFAULT;
+	Real bestDiff = -1.0f;
+	for( Int i = 0; i < CAMERA_ZOOM_OUT_CHOICES; ++i )
+	{
+		const Real diff = fabs( s_cameraZoomOutChoices[ i ] - height );
+		if( bestDiff < 0.0f || diff < bestDiff )
+		{
+			best = i;
+			bestDiff = diff;
+		}
+	}
+	return best;
+}
+
+Real OptionPreferences::getCameraZoomOut() const
+{
+	OptionPreferences::const_iterator it = find("CameraZoomOut");
+	if (it == end())
+		return 0.0f;
+	const Real height = (Real)atof(it->second.str());
+	if (height <= 0.0f)
+		return 0.0f;
+	return s_cameraZoomOutChoices[ findCameraZoomOutIndex( height ) ];	// only the listed choices
+}
+
+void OptionPreferences::applyCameraZoomOut( Real height )
+{
+	if( height <= 0.0f || TheWritableGlobalData == nullptr )
+		return;
+	// Hypersonic @fix (D-223): the main-menu shell map keeps GameData's height (its scripted camera tour was made for
+	// it; at 850 it flew above the terrain draw window: torn, black terrain); the choice applies when a game starts
+	if( TheGameLogic != nullptr && TheGameLogic->isInShellGame() )
+		return;
+	const Real oldMax = TheGlobalData->m_maxCameraHeight;
+	if( height == oldMax )
+		return;
+	TheWritableGlobalData->m_maxCameraHeight = height;
+	if( TheTacticalView != nullptr )
+		TheTacticalView->applyMaxCameraHeightChange( oldMax, height );
 }
 
 Real OptionPreferences::getGameWindowTransitionSpeedMultiplier() const

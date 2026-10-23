@@ -215,6 +215,7 @@ public:
 
 	virtual void setHeightAboveGround(Real z) override;
 	virtual void setZoom(Real z) override;
+	virtual void applyMaxCameraHeightChange( Real oldMax, Real newMax ) override;	///< Hypersonic @feature (D-223)
 	virtual void setZoomToDefault() override;									///< Set zoom to default value
 
 	virtual void setFieldOfView( Real angle ) override;							///< Set the horizontal field of view angle

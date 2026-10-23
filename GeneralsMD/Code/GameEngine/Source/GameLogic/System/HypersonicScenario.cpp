@@ -29,6 +29,7 @@
 //           At = <seconds> <command> <args>    a command at that game time
 //           Camera = <seconds> <x> <y> <height> [pitch] [yaw]   or   Camera = <seconds> @<tag> <height> [pitch] [yaw]
 //             (@<template>: follows the highest living object of that template)
+//           CameraFree = <seconds>          the Camera keys stop then: the player moves the camera (manual tests)
 //           Screenshot = <seconds>,  Screenshots = <from> <to> <every msec>
 //           Log = <tag or template> <every msec>
 //         Players are "Iran" (the local player), "Enemy" and "Neutral". Positions are world x y on the ground.
@@ -51,6 +52,10 @@
 //         Hypersonic @feature (D-189): MunitionPicker = D122   the D-110/D-122 kill-only picker and its restock probes
 //           instead of the D-189 strike doctrine (drone breach volleys, missile salvos; BREACH / MISSILE PLAN lines)
 //         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
+//         Hypersonic @feature (D-223): At = <s> Options [Open]   opens the Options menu (as the in-game menu's Options button;
+//           Open: also drops down its camera zoom-out list);
+//           At = <s> CameraZoomOut <height>   applies that zoom-out choice like the Options menu's Accept (not saved) and
+//           zooms the player camera fully out
 //         Hypersonic @feature (voice showcase): At = <s> Voice <tag> <Select|Move|Attack|other key>   plays that
 //           object's voice like a player order does (other keys: UnitSpecificSounds, e.g. VoiceCreate)
 //         Hypersonic @feature (AI team battle): Player = <PlayerTemplate> <team> [Easy|Medium|Hard] [start]   with AIBattle:
@@ -90,7 +95,11 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/Mouse.h"
+#include "GameClient/Shell.h"
 #include "GameClient/View.h"
+#include "GameClient/WindowLayout.h"
+#include "GameClient/GameWindowManager.h"
+#include "Common/OptionPreferences.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
@@ -207,6 +216,7 @@ HypersonicScenario::HypersonicScenario() :
 	m_enemySlotState( SLOT_BRUTAL_AI ),
 	m_lowDetail( -1 ),
 	m_drawEvery( 1 ),
+	m_cameraFreeFrame( -1 ),
 	m_battle( nullptr ),
 	m_legacyMunitionPicker( FALSE ),
 	m_d122MunitionPicker( FALSE ),
@@ -413,6 +423,8 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		m_stockTeamUnits = is( tokens[1], "Stock" );
 	else if( is( key, "AIState" ) && count > 1 )	// Hypersonic @feature (D-190)
 		m_aiStateFrames = is( tokens[1], "Off" ) ? 0 : secondsToFrame( tokens[1] );
+	else if( is( key, "CameraFree" ) && count > 1 )	// Hypersonic @feature (manual tests): hand the camera to the player
+		m_cameraFreeFrame = secondsToFrame( tokens[1] );
 	else if( is( key, "DrawEvery" ) && count > 1 )
 	{
 		m_drawEvery = atoi( tokens[1].str() );
@@ -1116,6 +1128,34 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		Real percent = (Real)atof( a[2].str() );
 		body->internalChangeHealth( percent / 100.0f * body->getMaxHealth() - body->getHealth() );
 		event( "health %s = %.0f / %.0f", a[1].str(), body->getHealth(), body->getMaxHealth() );
+	}
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the Options menu, for a look at its layout
+	else if( is( verb, "Options" ) )
+	{
+		WindowLayout *optLayout = TheShell ? TheShell->getOptionsLayout( TRUE ) : nullptr;
+		if( optLayout )
+		{
+			optLayout->runInit();
+			optLayout->hide( FALSE );
+			optLayout->bringForward();
+		}
+		// "Options Open": also drop down the camera zoom-out list (as a click on it does)
+		GameWindow *zoomCombo = TheWindowManager ? TheWindowManager->winGetWindowFromId( nullptr,
+			TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:ComboBoxCameraZoomOut" ) ) : nullptr;
+		if( n >= 2 && is( a[1], "Open" ) && zoomCombo )
+			TheWindowManager->winSendInputMsg( zoomCombo, GWM_LEFT_UP, 0, 0 );
+		event( "options menu: %s, camera zoom-out box %s", optLayout ? "open" : "no layout", zoomCombo ? "found" : "MISSING" );
+	}
+	// Hypersonic @feature (D-223): a zoom-out choice as the Options menu applies it (not saved), then fully zoomed out
+	else if( is( verb, "CameraZoomOut" ) && n >= 2 )
+	{
+		const Real oldMax = TheGlobalData->m_maxCameraHeight;
+		OptionPreferences::applyCameraZoomOut( OptionPreferences::getCameraZoomOutChoice(
+			OptionPreferences::findCameraZoomOutIndex( (Real)atof( a[1].str() ) ) ) );
+		if( TheTacticalView )
+			TheTacticalView->setZoomToDefault();
+		event( "camera zoom-out %s: MaxCameraHeight %.1f -> %.1f, height above ground %.1f", a[1].str(), oldMax,
+			TheGlobalData->m_maxCameraHeight, TheTacticalView ? TheTacticalView->getHeightAboveGround() : 0.0f );
 	}
 	else if( is( verb, "Ready" ) && n >= 2 )
 	{
@@ -1946,6 +1986,12 @@ void HypersonicScenario::applyCamera()
 {
 	if( m_cameraKeys.empty() || TheTacticalView == nullptr )
 		return;
+	// Hypersonic @feature CameraFree: from then on the player's camera, with the normal zoom limits again
+	if( m_cameraFreeFrame >= 0 && (Int)TheGameLogic->getFrame() >= m_cameraFreeFrame )
+	{
+		TheTacticalView->setZoomLimited( TRUE );	// every frame: a skipped client frame must not leave it unlimited
+		return;
+	}
 	const Real frame = (Real)TheGameLogic->getFrame();
 	size_t next = 0;
 	while( next < m_cameraKeys.size() && (Real)m_cameraKeys[next].m_frame <= frame )

@@ -187,6 +187,7 @@ private:
 	Int													m_enemySlotState;
 	Int													m_lowDetail;				///< LowDetail: -1 not given (AI battle: yes), 0 no, 1 yes
 	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
+	Int													m_cameraFreeFrame;	///< Hypersonic @feature CameraFree: the Camera keys stop here (-1: never)
 	FILE*												m_battle;						///< battle.csv
 	Bool												m_legacyMunitionPicker;	///< Hypersonic @feature (D-110) MunitionPicker = Legacy
 	Bool												m_d122MunitionPicker;		///< Hypersonic @feature (D-189) MunitionPicker = D122

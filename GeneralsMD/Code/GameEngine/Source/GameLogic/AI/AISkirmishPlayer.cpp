@@ -81,6 +81,7 @@ m_currentEnemy(nullptr)
 
 {
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
+	m_iranRoadCount = 0;
 	p->setCanBuildUnits(true); // turn on ai production by default.
 }
 
@@ -984,6 +985,129 @@ Bool AISkirmishPlayer::getIranEnemyBasePosition(Coord3D *pos)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @bugfix (D-225) (owner, community maps: "Iran is blocking its own units": the front rows filled the only
+// bridge or pass, the army stayed home and only drones and missiles attacked). The army's road: a ground path
+// IRAN_ROAD_DIAMETER cells wide from an own ground unit in the base (a dozer first) to the enemy base, as the
+// pathfinder finds it now (round standing structures, over bridges). The placements below keep new defenses and
+// buildings off it (isOnIranRoad), so the road stays open; a new structure only bends the next road. No unit in the
+// base or no path: no road, placement as before. Synced logic only.
+//-------------------------------------------------------------------------------------------------
+void AISkirmishPlayer::findIranRoad(const Coord3D *enemyPos)
+{
+	static const Int IRAN_ROAD_DIAMETER = 4;		// cells: a tank column
+	static const Real GOAL_STEP = 150.0f;			// a goal inside a large structure moves toward this base
+	m_iranRoadCount = 0;
+	const Real ringDistance = m_baseRadius + TheAI->getAiData()->m_skirmishBaseDefenseExtraDistance;
+
+	// the path starts on a free cell: the spot of an own ground unit near the base centre
+	const Object *start = nullptr;
+	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+	{
+		if (obj->getControllingPlayer() != m_player || obj->isEffectivelyDead() || obj->isKindOf(KINDOF_STRUCTURE)
+			|| obj->isKindOf(KINDOF_AIRCRAFT) || obj->isAirborneTarget() || obj->getContainedBy() != nullptr
+			|| !(obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_INFANTRY)))
+			continue;
+		const Coord3D *at = obj->getPosition();
+		if (sqr(at->x-m_baseCenter.x) + sqr(at->y-m_baseCenter.y) > sqr(ringDistance))
+			continue;
+		if (start == nullptr || obj->isKindOf(KINDOF_DOZER))
+			start = obj;
+		if (start->isKindOf(KINDOF_DOZER))
+			break;
+	}
+	Coord2D back;
+	back.x = m_baseCenter.x - enemyPos->x;
+	back.y = m_baseCenter.y - enemyPos->y;
+	const Real enemyDistance = back.length();
+	if (enemyDistance < 1.0f)
+		return;
+	back.x /= enemyDistance;
+	back.y /= enemyDistance;
+
+	// no unit in the base (the dozer away at an expansion, the army out): start just outside the base edge toward the
+	// enemy instead, stepping out until a path is found (a start inside a structure finds none)
+	Coord2D toEnemy;
+	toEnemy.x = -back.x;
+	toEnemy.y = -back.y;
+	const Real edge = start == nullptr ? getIranBaseFrontEdge(toEnemy) : 0.0f;
+	Path *path = nullptr;
+	Coord3D from;
+	for (Int out = 0; out < (start == nullptr ? 3 : 1) && path == nullptr; ++out)
+	{
+		if (start != nullptr) {
+			from = *start->getPosition();
+		} else {
+			from = m_baseCenter;
+			from.x += toEnemy.x*(edge + 40.0f + out*GOAL_STEP*0.5f);
+			from.y += toEnemy.y*(edge + 40.0f + out*GOAL_STEP*0.5f);
+			from.z = TheTerrainLogic->getGroundHeight(from.x, from.y);
+		}
+		for (Int step = 0; step < 4 && path == nullptr && step*GOAL_STEP < enemyDistance*0.5f; ++step)
+		{
+			Coord3D goal = *enemyPos;
+			goal.x += back.x*GOAL_STEP*step;
+			goal.y += back.y*GOAL_STEP*step;
+			goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+			path = TheAI->pathfinder()->findGroundPath(&from, &goal, IRAN_ROAD_DIAMETER, FALSE);
+		}
+	}
+	if (path == nullptr) {
+		if (TheHypersonicScenario != nullptr)
+			TheHypersonicScenario->noteAI("AI ROAD %s: no ground path from %.0f %.0f (%s) to the enemy base at %.0f %.0f, no road",
+				TheHypersonicScenario->sideLabel(m_player), from.x, from.y, start ? "unit" : "base edge", enemyPos->x, enemyPos->y);
+		return;
+	}
+	for (PathNode *node = path->getFirstNode(); node && m_iranRoadCount < IRAN_ROAD_MAX_POINTS; node = node->getNextOptimized())
+	{
+		m_iranRoadX[m_iranRoadCount] = node->getPosition()->x;
+		m_iranRoadY[m_iranRoadCount] = node->getPosition()->y;
+		++m_iranRoadCount;
+	}
+	deleteInstance(path);
+	if (TheHypersonicScenario != nullptr && m_iranRoadCount > 0)
+		TheHypersonicScenario->noteAI("AI ROAD %s: %d points from %.0f %.0f to %.0f %.0f", TheHypersonicScenario->sideLabel(m_player),
+			m_iranRoadCount, m_iranRoadX[0], m_iranRoadY[0], m_iranRoadX[m_iranRoadCount-1], m_iranRoadY[m_iranRoadCount-1]);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @bugfix (D-225) the order's road, looked for once, when its first placement loop starts (the early
+// returns of the repeating orders need no pathfind)
+//-------------------------------------------------------------------------------------------------
+void AISkirmishPlayer::prepareIranRoad()
+{
+	if (m_iranRoadCount < 0)
+		findIranRoad(&m_iranRoadEnemy);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @bugfix (D-225) TRUE when a structure of this radius at pos would come within IRAN_ROAD_CLEARANCE of
+// the road (about two tank widths stay free on each side)
+//-------------------------------------------------------------------------------------------------
+Bool AISkirmishPlayer::isOnIranRoad(const Coord3D *pos, Real structureRadius) const
+{
+	static const Real IRAN_ROAD_CLEARANCE = 60.0f;
+	const Real reachSqr = sqr(structureRadius + IRAN_ROAD_CLEARANCE);
+	for (Int i = 0; i < m_iranRoadCount; ++i)
+	{
+		const Real ax = m_iranRoadX[i];
+		const Real ay = m_iranRoadY[i];
+		const Real bx = i + 1 < m_iranRoadCount ? m_iranRoadX[i+1] : ax;
+		const Real by = i + 1 < m_iranRoadCount ? m_iranRoadY[i+1] : ay;
+		const Real dx = bx - ax;
+		const Real dy = by - ay;
+		const Real lengthSqr = dx*dx + dy*dy;
+		Real t = lengthSqr > 0.0f ? ((pos->x-ax)*dx + (pos->y-ay)*dy)/lengthSqr : 0.0f;
+		if (t < 0.0f)
+			t = 0.0f;
+		else if (t > 1.0f)
+			t = 1.0f;
+		if (sqr(ax + t*dx - pos->x) + sqr(ay + t*dy - pos->y) < reachSqr)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 // Hypersonic @bugfix (D-174) the base edge toward the enemy: the farthest reach along dir of the own buildings (not
 // defenses) and of the build list's sites (planned buildings count from the start) within 45 degrees of dir and
 // inside the defense ring (far expansions do not count)
@@ -1103,6 +1227,7 @@ Bool AISkirmishPlayer::buildIranFrontDefense(const ThingTemplate *tTemplate, con
 		}
 	}
 
+	prepareIranRoad();	// D-225
 	for (Int pass = 0; pass < 2; ++pass)
 	for (Int row = 0; row < FRONT_ROWS; ++row)
 	{
@@ -1138,7 +1263,7 @@ Bool AISkirmishPlayer::buildIranFrontDefense(const ThingTemplate *tTemplate, con
 					break;
 				}
 			}
-			if (held)
+			if (held || isOnIranRoad(&buildPos, structureRadius))	// D-225: the army's road stays open
 				continue;
 
 			const Bool canBuild = LBC_OK == TheBuildAssistant->isLocationLegalToBuild(&buildPos, tTemplate, placeAngle,
@@ -1299,6 +1424,7 @@ Bool AISkirmishPlayer::buildIranBuildingBehindFront(const ThingTemplate *tTempla
 		++keepCount;
 	}
 
+	prepareIranRoad();	// D-225
 	const Real baseHeight = TheTerrainLogic->getGroundHeight(m_baseCenter.x, m_baseCenter.y);
 	for (Int pass = 0; pass < 2; ++pass)
 	for (Real distance = structureRadius; distance <= maxDistance; distance += radialStep)
@@ -1328,7 +1454,7 @@ Bool AISkirmishPlayer::buildIranBuildingBehindFront(const ThingTemplate *tTempla
 					break;
 				}
 			}
-			if (blocked)
+			if (blocked || isOnIranRoad(&buildPos, structureRadius))	// D-225: the army's road stays open
 				continue;
 
 			// the overlap test compares heights: at the base centre's z (0) it missed every object on higher ground
@@ -1384,6 +1510,10 @@ void AISkirmishPlayer::buildIranBaseDefenseStructure(const ThingTemplate *tTempl
 		}
 	}
 	const Bool haveEnemyDir = enemyDir.x != 0.0f || enemyDir.y != 0.0f;
+	// D-225: every spot below keeps off the army's road, looked for only when a placement loop starts (prepareIranRoad)
+	m_iranRoadCount = haveEnemyDir ? -1 : 0;
+	if (haveEnemyDir)
+		m_iranRoadEnemy = enemyPos;
 	if (!flank && isDefense && haveEnemyDir && buildIranFrontDefense(tTemplate, thingName, enemyDir, enemyDistance))
 		return;
 
@@ -1458,6 +1588,7 @@ void AISkirmishPlayer::buildIranBaseDefenseStructure(const ThingTemplate *tTempl
 	const Real spacing = structureRadius*4;		// stock spacing along the ring
 	const Real placeAngle = tTemplate->getPlacementViewAngle();
 	{
+		prepareIranRoad();	// D-225
 		for (Int row = 0; row < IRAN_DEFENSE_ROWS; ++row)
 		{
 			const Real distance = m_baseRadius + TheAI->getAiData()->m_skirmishBaseDefenseExtraDistance + row*structureRadius*3;
@@ -1492,7 +1623,7 @@ void AISkirmishPlayer::buildIranBaseDefenseStructure(const ThingTemplate *tTempl
 						break;
 					}
 				}
-				if (held)
+				if (held || isOnIranRoad(&buildPos, structureRadius))	// D-225: the army's road stays open
 					continue;
 
 				const Bool canBuild = LBC_OK == TheBuildAssistant->isLocationLegalToBuild(&buildPos, tTemplate, placeAngle,

@@ -123,6 +123,15 @@ protected:
 	Real getIranFrontDefenseLine(const Coord2D &enemyDir, Real enemyDistance, Int *count);
 	Bool buildIranBuildingBehindFront(const ThingTemplate *tTemplate, const AsciiString &thingName, const Coord2D &dir,
 		const Coord2D &enemyDir, Real enemyDistance, const char *orderLabel);
+	// Hypersonic @bugfix (D-225) the army's ground road to the enemy base stays free of new defenses and buildings
+	void findIranRoad(const Coord3D *enemyPos);
+	void prepareIranRoad();
+	Bool isOnIranRoad(const Coord3D *pos, Real structureRadius) const;
+	enum { IRAN_ROAD_MAX_POINTS = 128 };
+	Real m_iranRoadX[IRAN_ROAD_MAX_POINTS];	// not saved: found again for every order
+	Real m_iranRoadY[IRAN_ROAD_MAX_POINTS];
+	Int m_iranRoadCount;					// -1: this order's road not looked for yet
+	Coord3D m_iranRoadEnemy;
 
 protected:
 	Int m_curFrontBaseDefense; // First is 0.

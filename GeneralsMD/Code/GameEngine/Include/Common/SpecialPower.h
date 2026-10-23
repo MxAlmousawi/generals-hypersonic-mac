@@ -130,6 +130,8 @@ public:
 	// Hypersonic @feature (D-163) EVA event the owner hears when it is ready, enemies when its building is detected
 	const AsciiString &getEvaReadyOwn() const { return getFO()->m_evaReadyOwn; }
 	const AsciiString &getEvaDetectedEnemy() const { return getFO()->m_evaDetectedEnemy; }
+	// Hypersonic @feature (D-232) EVA event enemies hear when it is ready (empty = stock)
+	const AsciiString &getEvaReadyEnemy() const { return getFO()->m_evaReadyEnemy; }
 	AcademyClassificationType getAcademyClassificationType() const { return m_academyClassificationType; }
 
 private:
@@ -157,6 +159,7 @@ private:
 	AsciiString				m_evaLaunchedEnemy;		///< Hypersonic @feature (D-163) EVA event for enemies when launched (empty = stock)
 	AsciiString				m_evaReadyOwn;			///< Hypersonic @feature (D-163) EVA event for the owner when ready (empty = stock)
 	AsciiString				m_evaDetectedEnemy;		///< Hypersonic @feature (D-163) EVA event for enemies when detected (empty = stock)
+	AsciiString				m_evaReadyEnemy;		///< Hypersonic @feature (D-232) EVA event for enemies when ready (empty = stock)
 
 	static const FieldParse m_specialPowerFieldParse[];		///< the parse table
 

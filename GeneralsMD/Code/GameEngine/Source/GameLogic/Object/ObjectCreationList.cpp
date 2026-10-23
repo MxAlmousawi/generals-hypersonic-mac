@@ -507,7 +507,9 @@ public:
 				DeliverPayloadData data = m_data;
 				if (formationIndex != 0)
 					data.m_deliveryDecalRadius = 0;
-				ai->deliverPayload( &moveToPos, &targetPos, &data );
+				// Hypersonic @feature fixed spread pattern (Generals Hypersonic D-221): the spots are sorted front to back, so
+				// the decal-carrying first member aims at a ring spot; draw its decal at the clicked target instead
+				ai->deliverPayload( &moveToPos, &targetPos, &data, pattern ? secondary : nullptr );
 				if( m_startAtPreferredHeight && createOwner )
 				{
 					startPos.z = TheTerrainLogic->getGroundHeight(startPos.x, startPos.y) + ai->getCurLocomotor()->getPreferredHeight();

@@ -33,6 +33,7 @@
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
+#include "Common/OptionPreferences.h"	// Hypersonic @fix (D-223) camera zoom-out choice
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
@@ -2194,6 +2195,24 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		pos.z = 0;
 		TheTacticalView->lookAt( &pos );
 		DEBUG_LOG(("Failed to find initial camera position waypoint %s", startingCamName.str()));
+	}
+
+	// Hypersonic @fix camera zoom-out option (Generals Hypersonic D-223): the shell map's scripted camera tour uses
+	// GameData's MaxCameraHeight; any other game uses the player's choice
+	{
+		Real wanted = TheGlobalData->m_gameDataMaxCameraHeight;
+		if( !isInShellGame() )
+		{
+			OptionPreferences pref;
+			if( pref.getCameraZoomOut() > 0.0f )
+				wanted = pref.getCameraZoomOut();
+		}
+		if( wanted > 0.0f && wanted != TheGlobalData->m_maxCameraHeight )
+		{
+			const Real oldMax = TheGlobalData->m_maxCameraHeight;
+			TheWritableGlobalData->m_maxCameraHeight = wanted;
+			TheTacticalView->applyMaxCameraHeightChange( oldMax, wanted );
+		}
 	}
 
 	// Set up the camera height based on the map height & globalData.

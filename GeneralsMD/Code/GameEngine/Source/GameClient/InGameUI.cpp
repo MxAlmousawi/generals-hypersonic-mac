@@ -4003,7 +4003,10 @@ void InGameUI::postDraw()
                       }
                       else
                       {
-                        TheEva->setShouldPlay(EVA_SuperweaponReady_Enemy_ScudStorm);
+                        // Hypersonic @feature (D-232) the Khorramshahr names its enemies' "ready" event too
+                        const AsciiString &enemyName = module->getSpecialPowerTemplate()->getEvaReadyEnemy();
+                        EvaMessage enemyMsg = enemyName.isNotEmpty() ? Eva::nameToMessage( enemyName ) : EVA_Invalid;
+                        TheEva->setShouldPlay( enemyMsg != EVA_Invalid ? enemyMsg : EVA_SuperweaponReady_Enemy_ScudStorm );
                       }
                     }
                   }

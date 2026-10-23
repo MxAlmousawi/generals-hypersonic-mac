@@ -4586,26 +4586,36 @@ static Real iranStrikeDamage( const IranMunitionInfo &info, Object *target, Real
 	Real secondaryRadius = w->getSecondaryDamageRadius( bonus ) + radius;
 	if( secondaryRadius < primaryRadius )
 		secondaryRadius = primaryRadius;
-	// chance of the primary and of the secondary blast
-	Real pPrimary, pSecondary;
+	// Hypersonic @feature third ring (Generals Hypersonic D-222): the outer ring, off (= secondary radius) when unset
+	const Real tertiary = w->getTertiaryDamage( bonus );
+	Real tertiaryRadius = w->getTertiaryDamageRadius( bonus ) > 0.0f ? w->getTertiaryDamageRadius( bonus ) + radius : 0.0f;
+	if( tertiaryRadius < secondaryRadius )
+		tertiaryRadius = secondaryRadius;
+	// chance of the primary, the secondary and the tertiary blast
+	Real pPrimary, pSecondary, pTertiary;
 	if( miss >= 0.0f )
 	{
 		pPrimary = miss <= primaryRadius ? 1.0f : 0.0f;
 		pSecondary = miss <= secondaryRadius ? 1.0f - pPrimary : 0.0f;
+		pTertiary = miss <= tertiaryRadius ? 1.0f - pPrimary - pSecondary : 0.0f;
 	}
 	else if( info.m_scatter <= 0.0f )
 	{
 		pPrimary = 1.0f;
 		pSecondary = 0.0f;
+		pTertiary = 0.0f;
 	}
 	else
 	{
 		// uniform over the disc: P(miss <= r) = (r / scatter)^2
 		pPrimary = sqr( primaryRadius / info.m_scatter );
 		Real pWithin = sqr( secondaryRadius / info.m_scatter );
+		Real pWithinOuter = sqr( tertiaryRadius / info.m_scatter );
 		if( pPrimary > 1.0f ) pPrimary = 1.0f;
 		if( pWithin > 1.0f ) pWithin = 1.0f;
+		if( pWithinOuter > 1.0f ) pWithinOuter = 1.0f;
 		pSecondary = pWithin - pPrimary;
+		pTertiary = pWithinOuter - pWithin;
 	}
 	DamageInfoInput damage;
 	damage.m_damageType = w->getDamageType();
@@ -4613,9 +4623,12 @@ static Real iranStrikeDamage( const IranMunitionInfo &info, Object *target, Real
 	const Real primaryDamage = target->estimateDamage( damage );
 	damage.m_amount = secondary * info.m_damageScale;
 	const Real secondaryDamage = target->estimateDamage( damage );
+	damage.m_amount = tertiary * info.m_damageScale;
+	const Real tertiaryDamage = pTertiary > 0.0f ? target->estimateDamage( damage ) : 0.0f;
 	if( second != 0 )
-		*second = pPrimary * primaryDamage * primaryDamage + pSecondary * secondaryDamage * secondaryDamage;
-	return pPrimary * primaryDamage + pSecondary * secondaryDamage;
+		*second = pPrimary * primaryDamage * primaryDamage + pSecondary * secondaryDamage * secondaryDamage
+			+ pTertiary * tertiaryDamage * tertiaryDamage;
+	return pPrimary * primaryDamage + pSecondary * secondaryDamage + pTertiary * tertiaryDamage;
 }
 
 // Chance that one munition of a salvo of 'salvo' gets through the defenses in reach of the target.
@@ -4766,7 +4779,7 @@ static Real iranStrikeClusterValue( Player *enemy, Object *anchor, const Coord3D
 		if( neighbor == anchor ) continue;
 		const Real radius = neighbor->getGeometryInfo().getBoundingSphereRadius();
 		const Real distanceSqr = sqr( neighbor->getPosition()->x - aim->x ) + sqr( neighbor->getPosition()->y - aim->y );
-		if( distanceSqr > sqr( radius + 160.0f ) ) continue; // maximum regular blast + scatter reach
+		if( distanceSqr > sqr( radius + 200.0f ) ) continue; // maximum regular blast + scatter reach (Hypersonic D-222: third ring 110 + 80, was 160)
 		const BodyModuleInterface *body = neighbor->getBodyModule();
 		if( body == 0 || body->getHealth() <= 0.0f ) continue;
 		// Do not count the value of a neighbor that a previous strike already covers.

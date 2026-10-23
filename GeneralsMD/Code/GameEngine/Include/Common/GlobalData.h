@@ -194,6 +194,7 @@ public:
 	Real m_cameraHeight;
 #endif
 	Real m_maxCameraHeight;
+	Real m_gameDataMaxCameraHeight;	///< Hypersonic @fix (D-223) GameData.ini's MaxCameraHeight, before the player's zoom-out choice
 	Real m_minCameraHeight;
 	Real m_terrainHeightAtEdgeOfMap;
 	Real m_unitDamagedThresh;

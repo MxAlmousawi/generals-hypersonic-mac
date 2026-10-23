@@ -100,6 +100,11 @@ enum EvaMessage CPP_11(: Int)
 	// EvaDetectedEnemy)
 	EVA_SuperweaponReady_Own_Khorramshahr,
 	EVA_SuperweaponDetected_Enemy_Khorramshahr,
+	// Hypersonic @feature (D-232) the Khorramshahr's "ready" for enemies (SpecialPower EvaReadyEnemy), and Kaveh's
+	// stealth detection (StealthUpdate EnemyDetectionEvaEvent / OwnDetectionEvaEvent), like Colonel Burton's
+	EVA_SuperweaponReady_Enemy_Khorramshahr,
+	EVA_EnemyKavehDetected,
+	EVA_OwnKavehDetected,
 
 	EVA_COUNT,
 	EVA_FIRST = 0,

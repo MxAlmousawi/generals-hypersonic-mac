@@ -215,6 +215,7 @@ void SpecialPowerStore::parseSpecialPowerDefinition( INI *ini )
 	{ "EvaLaunchedEnemy",					INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaLaunchedEnemy ) },	// Hypersonic @feature (D-163)
 	{ "EvaReadyOwn",							INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaReadyOwn ) },	// Hypersonic @feature (D-163)
 	{ "EvaDetectedEnemy",					INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaDetectedEnemy ) },	// Hypersonic @feature (D-163)
+	{ "EvaReadyEnemy",						INI::parseAsciiString,						nullptr,	offsetof( SpecialPowerTemplate, m_evaReadyEnemy ) },	// Hypersonic @feature (D-232)
 	{ "MinimumRange",							INI::parseReal,										nullptr,	offsetof( SpecialPowerTemplate, m_minimumRange ) },	// Hypersonic @feature (D-163)
 	{ "AcademyClassify",					INI::parseIndexList,			TheAcademyClassificationTypeNames, offsetof( SpecialPowerTemplate, m_academyClassificationType ) },
 	{ nullptr,	nullptr, nullptr,	0 }

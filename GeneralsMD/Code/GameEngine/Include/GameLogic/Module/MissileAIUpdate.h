@@ -32,6 +32,7 @@
 #include "Common/GameType.h"
 #include "Common/GlobalData.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Damage.h"	// Hypersonic D-228: DeathType
 #include "GameLogic/WeaponBonusConditionFlags.h"
 #include "Common/INI.h"
 #include "WWMath/matrix3d.h"
@@ -107,6 +108,19 @@ public:
 	// the target and raises the preferred height so it passes this far above any structure in the way (not the one it is
 	// aimed at); past the building the normal height (or dive curve) takes over again. 0 = stock.
 	Real						m_climbOverStructures;
+	// Hypersonic @feature retarget (Generals Hypersonic D-228): > 0 = a missile chasing an object whose target dies or is
+	// gone, with fuel left, flies at the nearest living enemy vehicle, infantry or structure within this range of itself
+	// (not airborne, not a projectile, not unattackable, not undetected stealth); with none it dives onto the dead
+	// target's last position. It keeps the fuel it has left. 0 = stock (it runs out of gas at once and is removed).
+	Real						m_retargetRange;
+	// Hypersonic @feature battery failure (Generals Hypersonic D-228): when the fuel runs out the missile is killed with
+	// this death type (its death modules show the failure) instead of going limp or detonating. NONE = stock.
+	DeathType				m_noFuelDeathType;
+	// Hypersonic @feature terminal steering (Generals Hypersonic D-228): > 1 = within DistanceToTargetBeforeDiving the
+	// turn rate rises, up to this factor, to 1.25 x the rate that curves the missile onto its target
+	// (2 x speed x sin(angle off the nose) / distance), so a target that dodges inside the turn circle is not circled.
+	// 0 or 1 = stock.
+	Real						m_terminalTurnBoost;
 	MissileAIUpdateModuleData();
 
 	static void buildFieldParse(MultiIniFieldParse& p);
@@ -233,6 +247,7 @@ private:
 	Int										m_releaseFinalIn;					///< (D-215) frames of flight until then (-1: never)
 	Real									m_releaseTurn;						///< random turn of the warheads' ring
 	Bool									m_diveOCLDone;						///< Hypersonic @feature (D-182) BallisticDiveOCL already created
+	Coord3D								m_lastTargetPos;					///< Hypersonic @feature retarget (D-228): last position of the living chased target
 
 	void endTargetReveal();												///< Hypersonic @feature (D-143)
 	void updateClusterRelease();									///< Hypersonic @feature one-by-one release (D-162)
@@ -264,6 +279,11 @@ private:
 	void orientBallistic(Vector3 *dir) const;
 
 	void airborneTargetGone();											///< My airborne target has died, so I have to do something cool to make up for that
+	Bool isTrackedTargetGone() const;								///< Hypersonic @feature retarget (D-228): the chased object is gone (or, with RetargetRange, dead)
+	Object *findRetarget() const;										///< Hypersonic @feature retarget (D-228): nearest valid enemy within RetargetRange
+	void updateLastTargetPos();											///< Hypersonic @feature retarget (D-228)
+	Bool dieOfNoFuel();															///< Hypersonic @feature battery failure (D-228): TRUE = killed with NoFuelDeathType
+	void applyTerminalTurnBoost(Bool turnOK);				///< Hypersonic @feature terminal steering (D-228)
 
 	void tossExhaust();
 	void switchToState(MissileStateType s);

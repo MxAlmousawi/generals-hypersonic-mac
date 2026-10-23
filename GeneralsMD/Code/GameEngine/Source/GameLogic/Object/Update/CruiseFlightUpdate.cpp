@@ -62,6 +62,10 @@ static const Real DIVE_LEAD_MAX_CLIMB = PI / 36.0f;	// 5 degrees
 static const Real DIVE_CURVE_HOLD_FRAMES = 10.0f;
 // ... and in the last frames straight at the impact point (where the curve and the line of sight agree)
 static const Real DIVE_CURVE_FINAL_FRAMES = 3.0f;
+// Hypersonic @bugfix steep dive (D-230): a curve that began late (still climbing up a slope toward the impact point)
+// is left for the straight, tightening dive once the impact point lies this far below the horizon (a normal curve
+// stays near DiveCurveAngle)
+static const Real DIVE_CURVE_MAX_LINE_OF_SIGHT = PI * 40.0f / 180.0f;
 // Hypersonic @feature salvos (D-152): a drone that left its launcher this long ago no longer counts for a new salvo member
 static const UnsignedInt SALVO_WINDOW_FRAMES = LOGICFRAMES_PER_SECOND * 3;
 // ... impact point draws tried for the wanted spacing (the farthest one is kept when none reaches it)
@@ -641,6 +645,9 @@ void CruiseFlightUpdate::fly()
 		// straight at the impact point; close in, the steering tightens so the dive always ends on it
 		wantedPitch = -lineOfSight;
 		Bool onCurve = FALSE;
+		// Hypersonic @bugfix steep dive (D-230): leave a curve that has become too steep to follow (once left, for good)
+		if( m_diveHeight > 0.0f && lineOfSight > DIVE_CURVE_MAX_LINE_OF_SIGHT )
+			m_diveHeight = 0.0f;
 		// Hypersonic @feature curved dive (D-152): follow the parabola height x u x (2 - u), u = distance left / distance
 		// at the start (level at the start, DiveCurveAngle at the impact); a height error is closed over
 		// DIVE_CURVE_HOLD_FRAMES of flight. The last frames aim straight at the impact point (the curve's end angle).
@@ -697,6 +704,12 @@ void CruiseFlightUpdate::fly()
 	}
 	m_pitchSpeed = pitchStep;
 	m_pitch += pitchStep;
+	// Hypersonic @bugfix steep dive (D-230): never pitch past straight down (it would fly backwards, then turn round)
+	if( m_pitch < -PI / 2.0f )
+	{
+		m_pitch = -PI / 2.0f;
+		m_pitchSpeed = 0.0f;
+	}
 	if( horizontal > 1.0f )
 	{
 		Real yawError = normalizeAngle( (Real)atan2( dy, dx ) - m_yaw );

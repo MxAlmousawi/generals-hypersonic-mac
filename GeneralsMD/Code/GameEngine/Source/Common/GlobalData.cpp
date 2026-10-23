@@ -854,6 +854,7 @@ GlobalData::GlobalData()
 #endif
 	m_minCameraHeight = 100.0f;
 	m_maxCameraHeight = 300.0f;
+	m_gameDataMaxCameraHeight = 0.0f;
 	m_terrainHeightAtEdgeOfMap = 0.0f;
 
 	m_unitDamagedThresh = 0.5f;
@@ -1228,6 +1229,14 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_playerInfoListFontSize = optionPref.getPlayerInfoListFontSize();
 	TheWritableGlobalData->m_showMoneyPerMinute = optionPref.getShowMoneyPerMinute();
 	TheWritableGlobalData->m_gameWindowTransitionSpeedMultiplier = optionPref.getGameWindowTransitionSpeedMultiplier();
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the player's choice replaces MaxCameraHeight
+	{
+		if (TheWritableGlobalData->m_gameDataMaxCameraHeight <= 0.0f)
+			TheWritableGlobalData->m_gameDataMaxCameraHeight = TheWritableGlobalData->m_maxCameraHeight;
+		const Real cameraZoomOut = optionPref.getCameraZoomOut();
+		if (cameraZoomOut > 0.0f)
+			TheWritableGlobalData->m_maxCameraHeight = cameraZoomOut;
+	}
 
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 	TheWritableGlobalData->m_textureFilteringMode = optionPref.getTextureFilterMode();

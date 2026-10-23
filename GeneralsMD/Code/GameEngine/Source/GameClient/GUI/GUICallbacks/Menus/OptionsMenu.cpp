@@ -124,6 +124,10 @@ static GameWindow *		checkDrawAnchor			= nullptr;
 static NameKeyType		checkMoveAnchorID		= NAMEKEY_INVALID;
 static GameWindow *		checkMoveAnchor			= nullptr;
 
+// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223)
+static NameKeyType		comboBoxCameraZoomOutID	= NAMEKEY_INVALID;
+static GameWindow *		comboBoxCameraZoomOut		= nullptr;
+
 static NameKeyType		buttonFirewallRefreshID	= NAMEKEY_INVALID;
 static GameWindow *		buttonFirewallRefresh		= nullptr;
 //
@@ -230,6 +234,11 @@ static void setDefaults()
 	//-------------------------------------------------------------------------------------------------
 	// language filter
 	GadgetCheckBoxSetChecked( checkLanguageFilter, TRUE );
+
+	//-------------------------------------------------------------------------------------------------
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): 550, GameData.ini's (D-145)
+	if( comboBoxCameraZoomOut )
+		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut, OptionPreferences::getCameraZoomOutDefaultIndex() );
 
 	if constexpr (ModifyDisplaySettings)
 	{
@@ -398,6 +407,22 @@ static void saveOptions()
 			(*pref)["LanguageFilter"] = "false";
 	}
 
+
+	//-------------------------------------------------------------------------------------------------
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): saved as the height, applied at once
+	// (in game too; client only, so every player may pick his own, online and on LAN)
+	if( comboBoxCameraZoomOut )
+	{
+		GadgetComboBoxGetSelectedPos( comboBoxCameraZoomOut, &index );
+		if( index >= 0 && index < OptionPreferences::getCameraZoomOutChoiceCount() )
+		{
+			const Real height = OptionPreferences::getCameraZoomOutChoice( index );
+			AsciiString prefString;
+			prefString.format( "%d", (Int)height );
+			(*pref)["CameraZoomOut"] = prefString;
+			OptionPreferences::applyCameraZoomOut( height );
+		}
+	}
 
 	//-------------------------------------------------------------------------------------------------
 	// Custom game detail settings.
@@ -1252,6 +1277,22 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	GadgetComboBoxAddEntry(comboBoxDetail, TheGameText->FETCH_OR_SUBSTITUTE("GUI:VeryHigh", L"Very High"), color);
 	GadgetComboBoxAddEntry(comboBoxDetail, TheGameText->fetch("GUI:Custom"), color);
 	static_assert(STATIC_GAME_LOD_COUNT == 5, "Wrong combo box count");
+
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the current MaxCameraHeight's choice
+	comboBoxCameraZoomOutID = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:ComboBoxCameraZoomOut" );
+	comboBoxCameraZoomOut = TheWindowManager->winGetWindowFromId( nullptr, comboBoxCameraZoomOutID );
+	if( comboBoxCameraZoomOut )
+	{
+		GadgetComboBoxReset( comboBoxCameraZoomOut );
+		GadgetComboBoxSetMaxDisplay( comboBoxCameraZoomOut, OptionPreferences::getCameraZoomOutChoiceCount() );
+		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut310", L"310 (Classic)" ), color );
+		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut550", L"550 (Default)" ), color );
+		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut650", L"650" ), color );
+		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut750", L"750" ), color );
+		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut850", L"850" ), color );
+		DEBUG_ASSERTCRASH( OptionPreferences::getCameraZoomOutChoiceCount() == 5, ("camera zoom-out entries") );
+		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut, OptionPreferences::findCameraZoomOutIndex( TheGlobalData->m_maxCameraHeight ) );
+	}
 
 	//Check if level was never set and default to setting most suitable for system.
 	if (TheGameLODManager->getStaticLODLevel() == STATIC_GAME_LOD_UNKNOWN)

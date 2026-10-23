@@ -2271,6 +2271,19 @@ void W3DView::setZoom(Real z)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the player's camera offset is based on
+// MaxCameraHeight (getCameraOffsetZ), so rebuild the zoom from the (clamped) height, without a jump
+//-------------------------------------------------------------------------------------------------
+void W3DView::applyMaxCameraHeightChange( Real oldMax, Real newMax )
+{
+	View::applyMaxCameraHeightChange( oldMax, newMax );
+	if( m_isUserControlled )
+		m_zoom = getDesiredZoom( m_pos.x, m_pos.y );
+	m_cameraAreaConstraintsValid = false;
+	m_recalcCamera = true;
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToDefault()
 {
@@ -3724,7 +3737,13 @@ bool W3DView::getDesiredTerrainDrawSize(ICoord2D &dimensions) const
 
 	const Real cameraPitch = asin(fabs(m_3DCamera->Get_Forward_Dir().Z));
 
-	if (cameraPitch > ViewDefaultLowPitchRadians || !m_isUserControlled)
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): a player camera zoomed out above the
+	// stock-like heights sees past the normal terrain draw window (black at the far screen corners at 850), so it
+	// takes the larger low-angle draw size too (client only)
+	const Real HYPERSONIC_FAR_ZOOM_HEIGHT = 600.0f;
+	const Bool farZoom = m_isUserControlled && m_currentHeightAboveGround > HYPERSONIC_FAR_ZOOM_HEIGHT;
+
+	if ((cameraPitch > ViewDefaultLowPitchRadians && !farZoom) || !m_isUserControlled)
 	{
 		// TheSuperHackers @info The scripted camera always uses the regular draw sizes
 		// and uses terrain oversize if it needs to enlarge.
