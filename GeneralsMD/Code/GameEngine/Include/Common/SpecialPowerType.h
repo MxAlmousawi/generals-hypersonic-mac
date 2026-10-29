@@ -136,6 +136,10 @@ enum SpecialPowerType CPP_11(: Int)
 	SPECIAL_MUNITION_LAUNCH_6,
 	SPECIAL_MUNITION_LAUNCH_7,	// Hypersonic @feature (D-245) Qadr cluster missile
 
+	SPECIAL_IRAN_ALMAS_STRIKE, // Hypersonic @feature (D-246) Gaza guided strike
+	SPECIAL_IRAN_GAZA_GUARD, // Hypersonic @feature (D-246 Update 6)
+	SPECIAL_IRAN_GAZA_RELEASE,
+
 	SPECIALPOWER_COUNT,
 	// don't forget to add new strings to SpecialPowerMaskType::s_bitNameList[]
 };

@@ -252,6 +252,8 @@ public:
 	virtual void transferRunwayReservationToNextInLineForTakeoff(ObjectID id) = 0;
 	virtual Real getApproachHeight() const = 0;
 	virtual Real getLandingDeckHeightOffset() const = 0;
+	virtual Bool hasParkingKindRestriction() const { return false; }	///< Hypersonic (D-246) only some aircraft may park here
+	virtual Bool acceptsAircraftType( const ThingTemplate * ) const { return true; }	///< Hypersonic (D-246) const admission check
 	virtual void setHealee(Object* healee, Bool add) = 0;
 	virtual void killAllParkedUnits() = 0;
 	virtual void defectAllParkedUnits(Team* newTeam, UnsignedInt detectionTime) = 0;

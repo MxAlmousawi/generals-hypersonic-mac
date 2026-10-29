@@ -650,6 +650,7 @@ enum ControlBarStages CPP_11(: Int)
 //-------------------------------------------------------------------------------------------------
 class ControlBar : public SubsystemInterface
 {
+	friend class HypersonicScenario;	///< Hypersonic (D-246 test harness): presses command buttons the player's way
 
 public:
 

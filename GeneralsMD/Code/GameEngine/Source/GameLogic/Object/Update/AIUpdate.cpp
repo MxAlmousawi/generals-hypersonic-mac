@@ -56,6 +56,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -4607,6 +4608,10 @@ static Object* findLeadInterceptTarget( const Object *obj, const AttackPriorityI
 //-------------------------------------------------------------------------------------------------
 Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuringIdle )
 {
+	// Hypersonic D-246: guarding Gaza uses only its deterministic ground/spot scan.
+	const JetAIUpdate* jet = getJetAIUpdate();
+	if (jet && jet->isGazaGuarding())
+		return nullptr;
 	Object *obj = getObject();
 
 	// if we're dead, we can't attack

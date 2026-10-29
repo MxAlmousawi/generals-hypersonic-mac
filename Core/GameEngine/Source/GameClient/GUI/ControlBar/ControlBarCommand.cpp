@@ -1456,6 +1456,15 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			// sanity
 			DEBUG_ASSERTCRASH( command->getSpecialPowerTemplate() != nullptr,
 												 ("The special power in the command '%s' is null", command->getName().str()) );
+#if RTS_ZEROHOUR
+			// Hypersonic D-246: ammo and the 30 s power timer are independent requirements.
+			if (command->getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_IRAN_ALMAS_STRIKE)
+			{
+				const Weapon* almas = obj->getWeaponInWeaponSlot(SECONDARY_WEAPON);
+				if (!almas || almas->getStatus() != READY_TO_FIRE)
+					return COMMAND_RESTRICTED;
+			}
+#endif
 			// get special power module from the object to execute it
 			SpecialPowerModuleInterface *mod = obj->getSpecialPowerModule( command->getSpecialPowerTemplate() );
 

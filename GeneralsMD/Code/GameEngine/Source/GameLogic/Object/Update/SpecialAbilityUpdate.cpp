@@ -29,6 +29,7 @@
 
 #include "PreRTS.h" // This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/ActionManager.h"
 #include "Common/GameAudio.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
@@ -56,6 +57,7 @@
 #include "GameLogic/ExperienceTracker.h"
 
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/LaserUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
@@ -950,6 +952,14 @@ Bool SpecialAbilityUpdate::isWithinAbilityAbortRange() const
 Bool SpecialAbilityUpdate::approachTarget()
 {
   Object *self = getObject();
+  JetAIUpdate* jet = self->getAI() ? self->getAI()->getJetAIUpdate() : nullptr;
+  if (jet && jet->isGazaGuarding() &&
+      getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate->getSpecialPowerType() == SPECIAL_IRAN_ALMAS_STRIKE)
+  {
+    Object* target = TheGameLogic->findObjectByID(m_targetID);
+    jet->approachGazaGuardStrike(target ? *target->getPosition() : m_targetPos);
+    return true;
+  }
   if( m_targetID != INVALID_ID )
   {
     Object *target = TheGameLogic->findObjectByID( m_targetID );
@@ -1078,7 +1088,8 @@ void SpecialAbilityUpdate::startPreparation()
 
   //Trigger the reset timer on the special power because we're officially starting it now!
   SpecialPowerModuleInterface *spmInterface = getMySPM();
-  if( spmInterface )
+  // Hypersonic @feature (D-246): Almas consumes its power only after a validated missile launch.
+  if( spmInterface && spTemplate->getSpecialPowerType() != SPECIAL_IRAN_ALMAS_STRIKE )
   {
     spmInterface->markSpecialPowerTriggered(nullptr);// Null for not creating a view object
   }
@@ -1290,6 +1301,29 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
 
   switch( spTemplate->getSpecialPowerType() )
   {
+    // Hypersonic @feature (D-246): fire one guided missile without changing the normal
+    // weapon selection, resetting the Sadid clip, or leaving an attack order running.
+    case SPECIAL_IRAN_ALMAS_STRIKE:
+    {
+      Weapon *weapon = object->getWeaponInWeaponSlot(SECONDARY_WEAPON);
+      Object *target = TheGameLogic->findObjectByID(m_targetID);
+      Bool valid = m_targetID != INVALID_ID
+        ? target && TheActionManager->canDoSpecialPowerAtObject(object, target, CMD_FROM_AI, spTemplate, 0, TRUE)
+        : TheActionManager->canDoSpecialPowerAtLocation(object, &m_targetPos, CMD_FROM_AI, spTemplate, nullptr, 0, TRUE);
+      if (weapon && valid)
+      {
+        // fireWeapon's Bool means clip reload, not launch success; use the created projectile ID.
+        ObjectID projectileID = INVALID_ID;
+        if (target)
+          weapon->fireWeapon(object, target, &projectileID);
+        else
+          weapon->fireWeapon(object, &m_targetPos, &projectileID);
+        SpecialPowerModuleInterface *spm = getMySPM();
+        if (projectileID != INVALID_ID && spm)
+          spm->markSpecialPowerTriggered(nullptr);
+      }
+      break;
+    }
     case SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES:
     {
       Object *target = TheGameLogic->findObjectByID( m_targetID );

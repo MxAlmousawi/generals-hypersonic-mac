@@ -822,11 +822,10 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 {
 
 	// version
-#if RETAIL_COMPATIBLE_XFER_SAVE
-	XferVersion currentVersion = 1;
-#else
+	// Hypersonic @bugfix (D-246, Codex review): always version 3. Under RETAIL_COMPATIBLE_XFER_SAVE (our VC6 build) stock
+	// saved version 1, which drops the flight-path step and the D-162 start speed: a bomb, Almas or missile warhead
+	// in flight restarted its path after a load. A Hypersonic save never loads in the retail game anyway.
 	XferVersion currentVersion = 3;
-#endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 

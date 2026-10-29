@@ -51,7 +51,11 @@
 //           whole team even when it is optional (stock engine rule; comparison runs)
 //         Hypersonic @feature (D-189): MunitionPicker = D122   the D-110/D-122 kill-only picker and its restock probes
 //           instead of the D-189 strike doctrine (drone breach volleys, missile salvos; BREACH / MISSILE PLAN lines)
-//         Hypersonic @feature (D-099): At = <s> Select <tag>   selects that object (client-side; with HideUI = No)
+//         Hypersonic @feature (D-246): At = <s> Tag <tag> <template> [<player>]   binds the newest living match
+//           (highest object ID), including factory-produced units; logs success/failure to events.txt
+//         D-246: Button <tag> <command button> [x y] selects in client + logic, clicks ControlBar,
+//           and completes targeted clicks through CommandTranslator (no direct script power calls).
+//         Hypersonic @feature (D-099/D-246): At = <s> Select <tag> selects that object in client and logic
 //         Hypersonic @feature (D-223): At = <s> Options [Open]   opens the Options menu (as the in-game menu's Options button;
 //           Open: also drops down its camera zoom-out list);
 //           At = <s> CameraZoomOut <height>   applies that zoom-out choice like the Options menu's Accept (not saved) and
@@ -89,6 +93,9 @@
 #include "Common/Upgrade.h"
 #include "Common/BuildAssistant.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/CommandXlat.h"
+#include "GameClient/GadgetPushButton.h"
+#include "GameClient/GameWindow.h"
 #include "GameClient/Display.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GUICallbacks.h"
@@ -979,6 +986,39 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		readPos( cmd, 4, &pos );
 		placeObject( a[1], a[2], a[3], pos, n > 6 ? (Real)atof( a[6].str() ) : 0.0f );
 	}
+	else if( is( verb, "Tag" ) )
+	{
+		if( n != 3 && n != 4 )
+		{
+			event( "ERROR line %d: Tag needs <tag> <template> [<player>]", cmd.m_line );
+			return;
+		}
+		Player *player = n == 4 ? findPlayer( a[3] ) : nullptr;
+		if( n == 4 && player == nullptr )
+		{
+			event( "ERROR line %d: Tag %s: unknown player %s", cmd.m_line, a[1].str(), a[3].str() );
+			return;
+		}
+		Object *newest = nullptr;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->isEffectivelyDead() || obj->getTemplate()->getName() != a[2] ||
+				( player && obj->getControllingPlayer() != player ) )
+				continue;
+			// IDs are allocated monotonically; list order is not a creation-order contract.
+			if( newest == nullptr || obj->getID() > newest->getID() )
+				newest = obj;
+		}
+		if( newest == nullptr )
+		{
+			event( "ERROR line %d: Tag %s %s %s: no living match (binding unchanged)", cmd.m_line,
+				a[1].str(), a[2].str(), n == 4 ? a[3].str() : "any player" );
+			return;
+		}
+		m_tags[a[1]] = newest->getID();
+		event( "tag %s = %s (id %d, producer %d) for %s", a[1].str(), a[2].str(),
+			(Int)newest->getID(), (Int)newest->getProducerID(), sideLabel( newest->getControllingPlayer() ) );
+	}
 	else if( is( verb, "Money" ) && n >= 3 )
 	{
 		Player *player = findPlayer( a[1] );
@@ -1086,8 +1126,12 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		{
 			TheInGameUI->deselectAllDrawables();
 			TheInGameUI->selectDrawable( draw );
+			// selectDrawable updates the client only. Real clicks also send this logic selection.
+			GameMessage* selection = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+			selection->appendBooleanArgument(TRUE);
+			selection->appendObjectIDArgument(obj->getID());
 		}
-		event( "select %s: %s", a[1].str(), draw ? "done" : "no such object" );
+		event( "select %s: %s", a[1].str(), draw ? "done (client + logic message)" : "no such object" );
 	}
 	// Hypersonic @feature (voice showcase): play an object's voice event, as the client does for a player's order
 	// (harness Move/Attack orders come from script and stay silent)
@@ -1252,13 +1296,47 @@ void HypersonicScenario::runCommand( const Command &cmd )
 	{
 		Object *obj = n >= 2 ? findTagged( a[1] ) : nullptr;
 		const CommandButton *button = n >= 3 ? TheControlBar->findCommandButton( a[2] ) : nullptr;
-		if( obj == nullptr || button == nullptr || !readPos( cmd, 3, &pos ) )
+		const Bool needsTarget = button && BitIsSet(button->getOptions(), COMMAND_OPTION_NEED_TARGET);
+		if (!obj || !obj->getDrawable() || !obj->isLocallyControlled() || !button ||
+			(needsTarget ? n != 5 || !readPos(cmd, 3, &pos) : n != 3 && (n != 5 || !readPos(cmd, 3, &pos))))
 		{
-			event( "ERROR line %d: Button: needs <tag> <command button> <x> <y>", cmd.m_line );
+			event("ERROR line %d: Button: needs local <tag> <command button> [<x> <y>] (position required for targeted buttons)", cmd.m_line);
 			return;
 		}
-		obj->doCommandButtonAtPosition( button, &pos, CMD_FROM_PLAYER );
-		event( "button %s %s at %.0f %.0f", a[1].str(), a[2].str(), pos.x, pos.y );
+		if (TheInGameUI->getSelectCount() != 1 || TheInGameUI->getFirstSelectedDrawable() != obj->getDrawable())
+		{
+			TheInGameUI->deselectAllDrawables();
+			TheInGameUI->selectDrawable(obj->getDrawable());
+			TheControlBar->evaluateContextUI();
+		}
+		// If already selected, use the displayed bar as-is: mode-swap refresh is part of the test.
+		GameMessage* selection = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+		selection->appendBooleanArgument(TRUE);
+		selection->appendObjectIDArgument(obj->getID());
+		GameWindow* control = nullptr;
+		for (Int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+		{
+			AsciiString name;
+			name.format("ControlBar.wnd:ButtonCommand%02d", i + 1);
+			GameWindow* win = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey(name));
+			if (win && !win->winIsHidden() && (const void*)GadgetButtonGetData(win) == (const void*)button)
+				control = win;
+		}
+		if (!control || TheControlBar->getCommandAvailability(button, obj, control) != COMMAND_AVAILABLE)
+		{
+			event("button %s %s REFUSED (not shown/available in %s)", a[1].str(), a[2].str(), obj->getCommandSetString().str());
+			return;
+		}
+		TheControlBar->processCommandUI(control, GBM_SELECTED);
+		if (needsTarget)
+		{
+			CommandTranslator translator;
+			GameMessage::Type result = translator.evaluateContextCommand(nullptr, &pos, CommandTranslator::DO_COMMAND);
+			event("button %s %s at %.0f %.0f player message %d", a[1].str(), a[2].str(), pos.x, pos.y, (Int)result);
+			TheInGameUI->setGUICommand(nullptr);
+		}
+		else
+			event("button %s %s player click queued", a[1].str(), a[2].str());
 	}
 	else if( is( verb, "Move" ) || is( verb, "Attack" ) || is( verb, "AttackGround" ) || is( verb, "Stop" ) || is( verb, "Enter" ) )
 	{
