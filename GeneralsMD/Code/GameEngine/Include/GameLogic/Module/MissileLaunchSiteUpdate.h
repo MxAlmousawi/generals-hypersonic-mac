@@ -181,7 +181,7 @@ private:
 	void killOutsideLaunchers( Bool silently );
 	Real getLauncherFraction( const Site &site ) const;	///< where placeLauncher puts it this phase (exit 0 .. pad 1)
 	void cookOff( const ThingTemplate *munition, const Coord3D *pos );	///< Hypersonic @feature D-142
-	ObjectID createTargetReveal( const Coord3D *pos );	///< Hypersonic @feature D-143, D-213
+	ObjectID createTargetReveal( const Coord3D *pos, const ThingTemplate *munition );	///< Hypersonic @feature D-143, D-213
 	void handTargetReveal( Site &site, ObjectID projectileID, const Coord3D *aim );	///< Hypersonic @feature D-213
 	void endSiteReveal( Site &site );	///< Hypersonic @feature D-213
 	void updateGateLook( const Site &site, Object *launcher ) const;	///< Hypersonic @feature D-199

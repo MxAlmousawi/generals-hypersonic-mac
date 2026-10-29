@@ -136,6 +136,7 @@ const char* const SpecialPowerMaskType::s_bitNameList[] =
 	"SPECIAL_MUNITION_LAUNCH_4",
 	"SPECIAL_MUNITION_LAUNCH_5",
 	"SPECIAL_MUNITION_LAUNCH_6",
+	"SPECIAL_MUNITION_LAUNCH_7",	// Hypersonic @feature (D-245)
 
 	nullptr
 };

@@ -134,6 +134,7 @@ enum SpecialPowerType CPP_11(: Int)
 	SPECIAL_MUNITION_LAUNCH_4,
 	SPECIAL_MUNITION_LAUNCH_5,
 	SPECIAL_MUNITION_LAUNCH_6,
+	SPECIAL_MUNITION_LAUNCH_7,	// Hypersonic @feature (D-245) Qadr cluster missile
 
 	SPECIALPOWER_COUNT,
 	// don't forget to add new strings to SpecialPowerMaskType::s_bitNameList[]

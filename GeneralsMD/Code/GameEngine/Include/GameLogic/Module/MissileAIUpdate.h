@@ -252,6 +252,7 @@ private:
 	void endTargetReveal();												///< Hypersonic @feature (D-143)
 	void updateClusterRelease();									///< Hypersonic @feature one-by-one release (D-162)
 	void releaseClusterWarhead();									///< Hypersonic @feature (D-162) the next warhead
+	void vanishAfterRelease();										///< Hypersonic @feature (D-245) carrier gone after its last release
 
 	void doPrelaunchState();
 	void doLaunchState();

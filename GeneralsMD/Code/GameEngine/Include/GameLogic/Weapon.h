@@ -524,6 +524,8 @@ public:
 	UnsignedInt getClusterReleaseStart() const { return m_clusterReleaseStart; }	///< (D-162) > 0: release early, this long into the arc
 	Real getClusterReleaseCarrierSpeed() const { return m_clusterReleaseCarrierSpeed; }	///< (D-162) carrier's top speed while releasing
 	Real getClusterReleaseFinalSpeed() const { return m_clusterReleaseFinalSpeed; }	///< (D-215) > 0: carrier's top speed after the last release
+	Bool getClusterReleaseCarrierVanishes() const { return m_clusterReleaseCarrierVanishes; }	///< (D-245) the carrier is gone after its last release: no centre warhead
+	const FXList* getClusterReleaseVanishFX() const { return m_clusterReleaseVanishFX; }	///< (D-245) played where the carrier vanished
 	Int getClusterCount() const { return m_clusterCount; }
 	Real getClusterRadius() const { return m_clusterRadius; }
 	const WeaponTemplate* getClusterWeapon() const { return m_clusterWeapon; }
@@ -703,6 +705,8 @@ private:
 	Real m_clusterReleaseFinalSpeed;							///< (D-215) fraction of its top speed (may be > 1) the carrier reaches within 1 s after its last release (0 = none)
 	UnsignedInt m_clusterReleaseStart;						///< (D-162) > 0: the first release this many frames after the carrier starts its arc (after climb and pitch-over); 0: past the apex, ClusterReleaseLead before landing
 	UnsignedInt m_clusterReleaseLead;							///< (D-162) frames from the last release to the carrier's own impact
+	Bool m_clusterReleaseCarrierVanishes;					///< (D-245) after the last release the carrier is removed (no centre blast, no damage)
+	const FXList* m_clusterReleaseVanishFX;				///< (D-245) FX at the carrier when it vanishes (nullptr: none)
 	Real m_hitChance;																///< (D-147) chance that a hit affects an airborne target without its own HitChanceBehavior (1 = always)
 
 	mutable HistoricWeaponDamageList m_historicDamage;

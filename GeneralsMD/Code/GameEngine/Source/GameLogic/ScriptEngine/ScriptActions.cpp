@@ -6087,6 +6087,146 @@ static Bool iranMissileSalvo( Player *iran )
 	return FALSE;	// nothing killable worth a missile: hold
 }
 
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Qadr cluster missile, Iran computer player (Generals Hypersonic D-245). Kept apart from the
+// D-110/D-189 building picker (SPECIAL_MUNITION_LAUNCH_7 is outside its 1-6 range): the Qadr's 10 small blasts over
+// radius ~130 pay off on groups, not on one building. The aim is the centre of the enemy group worth the most: every
+// enemy infantry, ground vehicle and base defense counts its build cost (moving units half: they may have left when
+// the missile lands ~15-30 s later), summed over the group within IRAN_QADR_REACH of each candidate, aimed at that
+// group's centre. Fired only when the group has at least IRAN_QADR_MIN_COUNT members worth IRAN_QADR_WORTH x the
+// Qadr's cost, and no other Qadr of this player is already on its way (in the air or ordered) within IRAN_QADR_SPACING
+// of the aim. One launch per call; synced logic only (object list order, no random draws).
+//-------------------------------------------------------------------------------------------------
+static const Real IRAN_QADR_REACH = 130.0f;		///< D-245: group scoring radius (submunition spread is now 136 + 60)
+static const Real IRAN_QADR_SPACING = 250.0f;	///< no second Qadr aimed this close to one already on its way
+static const Real IRAN_QADR_WORTH = 1.5f;			///< the group must be worth this x the Qadr's cost
+enum { IRAN_QADR_MIN_COUNT = 3 };
+
+static Bool isIranQadrTargetCandidate( Player *iran, Object *foe )
+{
+	if( foe->isEffectivelyDead() || foe->getTeam() == nullptr || foe->getControllingPlayer() == iran
+		|| iran->getRelationship( foe->getTeam() ) != ENEMIES || foe->isKindOf( KINDOF_PROJECTILE )
+		|| foe->isKindOf( KINDOF_FS_FAKE ) || foe->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION )
+		|| foe->isKindOf( KINDOF_AIRCRAFT ) || foe->isAboveTerrain() || foe->getContainedBy() != nullptr )
+		return FALSE;
+	if( foe->isKindOf( KINDOF_STRUCTURE ) )
+		return foe->isKindOf( KINDOF_FS_BASE_DEFENSE );
+	return foe->isKindOf( KINDOF_INFANTRY ) || foe->isKindOf( KINDOF_VEHICLE );
+}
+
+static Bool iranQadrStrike( Player *iran, const SpecialPowerTemplate *power )
+{
+	if( iran == nullptr || power == nullptr )
+		return FALSE;
+	// a ready launcher of this power (an Iran Missile Facility with a loaded Qadr gate)
+	SpecialPowerModuleInterface *module = nullptr;
+	const ThingTemplate *qadr = nullptr;
+	for( Object *own = TheGameLogic->getFirstObject(); own && module == nullptr; own = own->getNextObject() )
+	{
+		if( own->getControllingPlayer() != iran || !own->isKindOf( KINDOF_STRUCTURE ) || own->isEffectivelyDead()
+			|| own->isDisabled() || own->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || own->testStatus( OBJECT_STATUS_SOLD ) )
+			continue;
+		SpecialPowerModuleInterface *sp = own->getSpecialPowerModule( power );
+		if( sp == nullptr || !sp->isReady() || sp->getMunitionTemplate() == nullptr
+			|| !TheSpecialPowerStore->canUseSpecialPower( own, power ) )
+			continue;
+		module = sp;
+		qadr = sp->getMunitionTemplate();
+	}
+	if( module == nullptr )
+		return FALSE;
+
+	// Qadrs already on their way: in the air (aim point) or ordered at a gate (target position)
+	std::vector<Coord3D> busy;
+	for( Object *mine = TheGameLogic->getFirstObject(); mine; mine = mine->getNextObject() )
+	{
+		if( mine->getControllingPlayer() != iran || mine->isEffectivelyDead() )
+			continue;
+		if( mine->getTemplate()->isEquivalentTo( qadr ) )
+		{
+			const AIUpdateInterface *ai = mine->getAI();
+			const MissileAIUpdate *missile = ai != nullptr ? ai->getMissileAIUpdate() : nullptr;
+			if( missile != nullptr )
+				busy.push_back( *missile->getOriginalTargetPos() );
+			continue;
+		}
+		if( !mine->isKindOf( KINDOF_STRUCTURE ) )
+			continue;
+		for( BehaviorModule **b = mine->getBehaviorModules(); *b; ++b )
+		{
+			const MunitionMagazineInterface *mag = (*b)->getMunitionMagazineInterface();
+			if( mag == nullptr )
+				continue;
+			ObjectID targets[8];
+			Coord3D positions[8];
+			const ThingTemplate *munitions[8];
+			const Int pending = mag->getPendingLaunches( targets, positions, munitions, 8 );
+			for( Int i = 0; i < pending; ++i )
+				if( munitions[i] != nullptr && munitions[i]->isEquivalentTo( qadr ) )
+					busy.push_back( positions[i] );
+		}
+	}
+
+	// the enemy's infantry, ground vehicles and base defenses, with their value
+	std::vector<Object*> foes;
+	std::vector<Real> values;
+	for( Object *foe = TheGameLogic->getFirstObject(); foe; foe = foe->getNextObject() )
+	{
+		if( !isIranQadrTargetCandidate( iran, foe ) )
+			continue;
+		Real value = (Real)foe->getTemplate()->calcCostToBuild( foe->getControllingPlayer() );
+		if( value <= 0.0f )
+			continue;
+		const AIUpdateInterface *ai = foe->getAI();
+		if( !foe->isKindOf( KINDOF_STRUCTURE ) && ai != nullptr && ai->isMoving() )
+			value *= 0.5f;
+		foes.push_back( foe );
+		values.push_back( value );
+	}
+
+	const Real need = IRAN_QADR_WORTH * (Real)qadr->calcCostToBuild( iran );
+	Real bestValue = 0.0f;
+	Coord3D bestAim;
+	bestAim.zero();
+	for( size_t c = 0; c < foes.size(); ++c )
+	{
+		const Coord3D *at = foes[c]->getPosition();
+		Real sum = 0.0f, sx = 0.0f, sy = 0.0f;
+		Int count = 0;
+		for( size_t m = 0; m < foes.size(); ++m )
+		{
+			const Coord3D *p = foes[m]->getPosition();
+			if( sqr( p->x - at->x ) + sqr( p->y - at->y ) > sqr( IRAN_QADR_REACH ) )
+				continue;
+			sum += values[m];
+			sx += values[m] * p->x;
+			sy += values[m] * p->y;
+			++count;
+		}
+		if( count < IRAN_QADR_MIN_COUNT || sum < need || sum <= bestValue )
+			continue;
+		Coord3D aim;
+		aim.x = sx / sum;
+		aim.y = sy / sum;
+		aim.z = TheTerrainLogic->getGroundHeight( aim.x, aim.y );
+		if( !module->isValidTargetLocation( &aim ) )
+			continue;
+		Bool taken = FALSE;
+		for( size_t k = 0; k < busy.size() && !taken; ++k )
+			if( sqr( busy[k].x - aim.x ) + sqr( busy[k].y - aim.y ) < sqr( IRAN_QADR_SPACING ) )
+				taken = TRUE;
+		if( taken )
+			continue;
+		bestValue = sum;
+		bestAim = aim;
+	}
+	if( bestValue <= 0.0f )
+		return FALSE;
+	const Int loadedBefore = module->getShortcutReadyCount();
+	module->doSpecialPowerAtLocation( &bestAim, 0.0f, COMMAND_FIRED_BY_SCRIPT );
+	return module->getShortcutReadyCount() < loadedBefore;
+}
+
 void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &player, const AsciiString& specialPower )
 {
 	Int enemyNdx;
@@ -6109,6 +6249,13 @@ void ScriptActions::doSkirmishFireSpecialPowerAtMostCost( const AsciiString &pla
 		return;
 
 	SpecialPowerType type = power->getSpecialPowerType();
+	// Hypersonic @feature (D-245) the Qadr: its own group picker (iranQadrStrike), for the Iran computer player only
+	if( type == SPECIAL_MUNITION_LAUNCH_7 )
+	{
+		if( pPlayer->getPlayerType() == PLAYER_COMPUTER && pPlayer->getSide() == "Iran" )
+			iranQadrStrike( pPlayer, power );
+		return;
+	}
 	if( type >= SPECIAL_MUNITION_LAUNCH_1 && type <= SPECIAL_MUNITION_LAUNCH_6 )
 	{
 		// Hypersonic @feature (D-189) the Iran computer player's strike doctrine; the harness flags MunitionPicker = Legacy

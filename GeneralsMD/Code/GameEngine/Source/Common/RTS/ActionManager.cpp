@@ -1570,6 +1570,7 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 			case SPECIAL_MUNITION_LAUNCH_4:
 			case SPECIAL_MUNITION_LAUNCH_5:
 			case SPECIAL_MUNITION_LAUNCH_6:
+			case SPECIAL_MUNITION_LAUNCH_7:	// Hypersonic @feature (D-245) Qadr
 				if( !mod->isValidTargetLocation( loc ) )
 					return FALSE;
 				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;

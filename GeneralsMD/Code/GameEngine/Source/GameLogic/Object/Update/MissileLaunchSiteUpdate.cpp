@@ -431,7 +431,7 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 	site.m_targetID = target != nullptr ? target->getID() : INVALID_ID;
 	site.m_targetPos = *pos;
 	endSiteReveal( site );	// Hypersonic @feature D-213: none should be left; never two
-	site.m_revealID = createTargetReveal( pos );	// Hypersonic @feature D-213: the reveal starts with the order
+	site.m_revealID = createTargetReveal( pos, site.m_munition );	// Hypersonic @feature D-213: the reveal starts with the order
 	placeLauncher( launcher, best, 0.0f );
 	startPhase( site, PHASE_EXIT );
 	site.m_framesLeft += delay;	// Hypersonic @feature D-189: waits at the exit first (getLauncherFraction stays 0)
@@ -517,12 +517,13 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 
 //-------------------------------------------------------------------------------------------------
 // Hypersonic @feature missile target reveal (Generals Hypersonic D-143, D-213): a vision object for the facility's player
-// at the aim point (before scatter; radius and stealth rules are the object's INI), from the launch order on. The
+// at the aim point (before scatter; base radius and stealth rules are the object's INI), from the launch order on. The
 // missile takes it over when it leaves the launcher and ends it TargetRevealLinger after it is gone
-// (MissileAIUpdate::endTargetReveal); a launch that never fires ends it the same way (endSiteReveal). The object's own
+// (MissileAIUpdate::endTargetReveal); D-245 vanishing carriers linger from planned submunition impact instead.
+// A launch that never fires ends it the same way (endSiteReveal). The object's own
 // DeletionUpdate lifetime is only a safety limit.
 //-------------------------------------------------------------------------------------------------
-ObjectID MissileLaunchSiteUpdate::createTargetReveal( const Coord3D *pos )
+ObjectID MissileLaunchSiteUpdate::createTargetReveal( const Coord3D *pos, const ThingTemplate *munition )
 {
 	const MissileLaunchSiteUpdateModuleData *data = getMissileLaunchSiteUpdateModuleData();
 	if( data->m_targetRevealName.isEmpty() || pos == nullptr )
@@ -537,6 +538,16 @@ ObjectID MissileLaunchSiteUpdate::createTargetReveal( const Coord3D *pos )
 	Coord3D groundPos = *pos;
 	groundPos.z = TheTerrainLogic->getGroundHeight( groundPos.x, groundPos.y );
 	reveal->setPosition( &groundPos );
+	// D-245 Update 8: only a vanishing cluster carrier needs vision over its whole landing pattern.
+	// The reveal is centred before scatter: carrier miss + ring + submunition miss, plus 30 for the impact FX.
+	const WeaponTemplate *weapon = getMunitionWeapon( munition );
+	if( weapon != nullptr && weapon->isClusterReleaseWeapon() && weapon->getClusterReleaseCarrierVanishes() )
+	{
+		const Real radius = weapon->getScatterRadius() + weapon->getClusterRadius()
+			+ weapon->getClusterWeapon()->getScatterRadius() + 30.0f;
+		reveal->setVisionRange( max(reveal->getVisionRange(), radius) );
+		reveal->setShroudClearingRange( max(reveal->getShroudClearingRange(), radius) );
+	}
 	return reveal->getID();
 }
 
@@ -559,7 +570,7 @@ void MissileLaunchSiteUpdate::handTargetReveal( Site &site, ObjectID projectileI
 	site.m_revealID = INVALID_ID;
 	if( reveal == nullptr || reveal->isDestroyed() )
 	{
-		ObjectID id = createTargetReveal( aim );
+		ObjectID id = createTargetReveal( aim, projectile->getTemplate() );
 		reveal = id != INVALID_ID ? TheGameLogic->findObjectByID( id ) : nullptr;
 		if( reveal == nullptr )
 			return;
@@ -887,12 +898,28 @@ void MissileLaunchSiteUpdate::restockForComputer()
 	if( tel && m_restockIndex == 3 && fateh != 0 && ownedFateh == 0
 		&& ( !probe || iranComputerMunitionHasTarget( facility, fateh, 1 ) ) )
 		buy = fateh;
+	// Hypersonic @feature (D-245) the silo gates take the Qadr too: once its science is bought (canBuild), up to two of
+	// the four gates hold a Qadr, the rest a Fattah (kept for defended high-value targets, D-122/D-189)
+	const ThingTemplate *qadr = TheThingFactory->findTemplate( "IranMissileQadr" );
+	if( !tel && qadr != 0 && findMunitionIndex( qadr ) >= 0 && player->canBuild( qadr ) )
+	{
+		Int ownedQadr = getStoredCount( qadr );
+		Int ownedFattah = fattah != 0 ? getStoredCount( fattah ) : 0;
+		for( std::vector<Site>::const_iterator silo = m_sites.begin(); silo != m_sites.end(); ++silo )
+		{
+			if( silo->m_munition != 0 && qadr->isEquivalentTo( silo->m_munition ) ) ++ownedQadr;
+			if( silo->m_munition != 0 && fattah != 0 && fattah->isEquivalentTo( silo->m_munition ) ) ++ownedFattah;
+		}
+		if( ownedQadr < 2 || ownedFattah >= 2 )
+			buy = qadr;
+	}
 	if( buy == 0 || findMunitionIndex( buy ) < 0 )
 		return;
 	// Loading and not-yet-fired sorties are paid stock too. D-122: do not refill the second Fattah silo (D-189: both).
-	Int owned = getStoredCount( buy );
+	// D-245: the silos count every type they hold (Fattah and Qadr share the gates)
+	Int owned = tel ? getStoredCount( buy ) : (Int)m_magazine.size();
 	for( std::vector<Site>::const_iterator stock = m_sites.begin(); stock != m_sites.end(); ++stock )
-		if( stock->m_munition != 0 && buy->isEquivalentTo( stock->m_munition ) ) ++owned;
+		if( stock->m_munition != 0 && ( !tel || buy->isEquivalentTo( stock->m_munition ) ) ) ++owned;
 	if( !tel && owned >= ( probe ? 1 : (Int)m_sites.size() ) )
 		return;
 	Int prospective = tel ? 4 : 1;
@@ -1058,7 +1085,7 @@ void MissileLaunchSiteUpdate::onCapture( Player *oldOwner, Player *newOwner )
 		if( it->m_revealID != INVALID_ID )
 		{
 			endSiteReveal( *it );
-			it->m_revealID = createTargetReveal( &it->m_targetPos );
+			it->m_revealID = createTargetReveal( &it->m_targetPos, it->m_munition );
 		}
 	}
 	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );

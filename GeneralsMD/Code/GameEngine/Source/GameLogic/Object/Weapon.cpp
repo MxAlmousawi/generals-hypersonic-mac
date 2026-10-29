@@ -276,6 +276,9 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "ClusterReleaseFinalSpeed",		INI::parsePercentToReal,							nullptr,							offsetof(WeaponTemplate, m_clusterReleaseFinalSpeed) },	// Hypersonic @feature (D-215)
 	{ "ClusterReleaseStart",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseStart) },
 	{ "ClusterReleaseLead",			INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseLead) },
+	// Hypersonic @feature (Generals Hypersonic D-245) terminal cluster release: the carrier is gone after its last release
+	{ "ClusterReleaseCarrierVanishes",	INI::parseBool,										nullptr,							offsetof(WeaponTemplate, m_clusterReleaseCarrierVanishes) },
+	{ "ClusterReleaseVanishFX",		INI::parseFXList,										nullptr,							offsetof(WeaponTemplate, m_clusterReleaseVanishFX) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
 	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
@@ -388,6 +391,8 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterReleaseStart						= 0;
 	m_clusterReleaseCarrierSpeed		= 1.0f;
 	m_clusterReleaseFinalSpeed			= 0.0f;	// Hypersonic @feature (D-215)
+	m_clusterReleaseCarrierVanishes	= FALSE;	// Hypersonic @feature (D-245)
+	m_clusterReleaseVanishFX				= nullptr;
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
@@ -2347,6 +2352,10 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			// miss. A SAM-class hit on a target marked SAMHitIsLethal destroys it regardless of its health.
 			if( !killSelf && curVictim != source && (curVictim->isKindOf( KINDOF_PROJECTILE ) || curVictim->isAirborneTarget()) )
 			{
+				// D-245 Update 8: a vanished carrier cannot roll an interception or award a kill during KILL_SELF.
+				// Regular self-killing missiles are not MASKED, so their impact behavior stays unchanged.
+				if( curVictim->testStatus( OBJECT_STATUS_MISSILE_KILLING_SELF ) && curVictim->testStatus( OBJECT_STATUS_MASKED ) )
+					continue;
 				const HitChanceBehavior *hitChance = HitChanceBehavior::findHitChanceBehavior( curVictim );
 				if( hitChance != nullptr && hitChance->isActive() )
 				{

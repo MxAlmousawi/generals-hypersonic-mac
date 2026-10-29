@@ -251,6 +251,7 @@ void MissileAIUpdate::onDelete()
 // Hypersonic @feature missile target reveal (Generals Hypersonic D-143): the missile is gone (detonated, shot down or
 // removed), so the reveal object at its aim point ends 'm_targetRevealLinger' frames from now. Its own DeletionUpdate
 // carries the timer (and a safety lifetime if the missile is never deleted normally); logic side, so it stays in sync.
+// D-245 Update 8: a vanished cluster carrier leaves submunitions in flight: linger from the planned impact instead.
 //-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::endTargetReveal()
 {
@@ -262,8 +263,13 @@ void MissileAIUpdate::endTargetReveal()
 		return;
 	static const NameKeyType key_DeletionUpdate = NAMEKEY( "DeletionUpdate" );
 	DeletionUpdate *deletion = (DeletionUpdate *)reveal->findUpdateModule( key_DeletionUpdate );
-	if( deletion != nullptr && m_targetRevealLinger > 0 )
-		deletion->setLifetimeRange( m_targetRevealLinger, m_targetRevealLinger );
+	UnsignedInt linger = m_targetRevealLinger;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if( getObject()->testStatus( OBJECT_STATUS_MASKED ) && m_detonationWeaponTmpl != nullptr
+		&& m_detonationWeaponTmpl->getClusterReleaseCarrierVanishes() && m_releaseImpactFrame > now )
+		linger += m_releaseImpactFrame - now;
+	if( deletion != nullptr && linger > 0 )
+		deletion->setLifetimeRange( linger, linger );
 	else
 		TheGameLogic->destroyObject( reveal );
 }
@@ -556,10 +562,19 @@ void MissileAIUpdate::detonateAt(const Coord3D *pos)
 			m_releaseImpactFrame = TheGameLogic->getFrame() + 3;
 			while (m_releaseCount < detWeapon->getClusterCount())
 				releaseClusterWarhead();
-			detWeapon = detWeapon->getClusterCenterWeapon() != nullptr ? detWeapon->getClusterCenterWeapon() : detWeapon->getClusterWeapon();
+			// Hypersonic @feature terminal cluster release (D-245): a carrier that vanishes after its releases has no
+			// centre warhead: only its ClusterReleaseVanishFX here, no blast
+			if (detWeapon->getClusterReleaseCarrierVanishes())
+			{
+				vanishAfterRelease();
+				return;
+			}
+			else
+				detWeapon = detWeapon->getClusterCenterWeapon() != nullptr ? detWeapon->getClusterCenterWeapon() : detWeapon->getClusterWeapon();
 		}
 
-		TheWeaponStore->handleProjectileDetonation(detWeapon, obj, pos, m_extraBonusFlags, !m_noDamage );
+		if (detWeapon != nullptr)
+			TheWeaponStore->handleProjectileDetonation(detWeapon, obj, pos, m_extraBonusFlags, !m_noDamage );
 
 		if( m_detonationWeaponTmpl->getDieOnDetonate() )
 		{
@@ -981,10 +996,11 @@ void MissileAIUpdate::doLeadInterceptState(Bool turnOK)
 		}
 	}
 
-	// Target lost: exactly when a stock tracking missile loses its goal object (the victim no longer exists; a dying
-	// victim is still pursued, as stock chases it).
+	// D-245 Update 8: a vanished carrier is gone even while its hidden KILL_SELF object still exists.
+	// Ordinary dying missiles keep the stock pursuit behavior (they are not MASKED).
 	Object* victim = TheGameLogic->findObjectByID(m_victimID);
-	if (victim == nullptr || m_detonationWeaponTmpl == nullptr)
+	if (victim == nullptr || m_detonationWeaponTmpl == nullptr
+		|| (victim->testStatus(OBJECT_STATUS_MISSILE_KILLING_SELF) && victim->testStatus(OBJECT_STATUS_MASKED)))
 	{
 		airborneTargetGone();
 		return;
@@ -1762,6 +1778,31 @@ void MissileAIUpdate::updateClusterRelease()
 	{
 		releaseClusterWarhead();
 	}
+	// Hypersonic @feature terminal cluster release (D-245): with ClusterReleaseCarrierVanishes the carrier is gone once
+	// its last warhead has left (no centre warhead)
+	if (m_releaseCount >= count && w->getClusterReleaseCarrierVanishes())
+		vanishAfterRelease();
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature terminal cluster release (Generals Hypersonic D-245, Qadr): the carrier has released all its
+// warheads in the dive (ClusterReleaseStart 0: past the apex, the last ClusterReleaseLead before its own landing) and
+// is removed at once without a blast or damage: its dive sound stops, ClusterReleaseVanishFX plays where it is, it is
+// hidden and leaves through KILL_SELF like a detonated missile. D-245 Update 8: MASKED prevents new targeting,
+// NO_COLLISIONS prevents contacts; already-fired weapons treat the spent, masked carrier as gone.
+//-------------------------------------------------------------------------------------------------
+void MissileAIUpdate::vanishAfterRelease()
+{
+	m_isArmed = FALSE; // D-245: the vanished carrier must never detonate
+	Object* obj = getObject();
+	stopBallisticDiveSound();
+	obj->setStatus( MAKE_OBJECT_STATUS_MASK3( OBJECT_STATUS_MISSILE_KILLING_SELF, OBJECT_STATUS_MASKED, OBJECT_STATUS_NO_COLLISIONS ) );
+	const FXList* fx = m_detonationWeaponTmpl != nullptr ? m_detonationWeaponTmpl->getClusterReleaseVanishFX() : nullptr;
+	if (fx != nullptr)
+		FXList::doFXPos(fx, obj->getPosition());
+	if (obj->getDrawable())
+		obj->getDrawable()->setDrawableHidden(true);
+	switchToState(KILL_SELF);
 }
 
 //-------------------------------------------------------------------------------------------------
