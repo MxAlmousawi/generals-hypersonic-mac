@@ -4029,8 +4029,8 @@ void GameLogic::update()
 	TheWeaponStore->UPDATE();
 	TheLocomotorStore->UPDATE();
 	// Hypersonic @feature (D-049) no victory or defeat in a dev test scenario
-	// Hypersonic @feature (D-071 AI battle harness) except in an AI battle
-	if (TheHypersonicScenario == nullptr || TheHypersonicScenario->isAIBattle())
+	// Hypersonic @feature (D-071/D-244): AI battles and real campaigns keep normal victory checks.
+	if (TheHypersonicScenario == nullptr || TheHypersonicScenario->isAIBattle() || TheHypersonicScenario->isCampaign())
 		TheVictoryConditions->UPDATE();
 
 	{

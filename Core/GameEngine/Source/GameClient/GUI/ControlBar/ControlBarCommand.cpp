@@ -1461,8 +1461,19 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			if (command->getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_IRAN_ALMAS_STRIKE)
 			{
 				const Weapon* almas = obj->getWeaponInWeaponSlot(SECONDARY_WEAPON);
-				if (!almas || almas->getStatus() != READY_TO_FIRE)
+				if (!almas)
 					return COMMAND_RESTRICTED;
+				if (almas->getStatus() != READY_TO_FIRE)
+				{
+					// D-254: while the clip refills, show the reload wheel (the weapon's own progress)
+					if (almas->getStatus() == RELOADING_CLIP)
+					{
+						Int percent = almas->getPercentReadyToFire() * 100;
+						GadgetButtonDrawInverseClock( applyToWin, percent, m_buildUpClockColor );
+						return COMMAND_NOT_READY;
+					}
+					return COMMAND_RESTRICTED;
+				}
 			}
 #endif
 			// get special power module from the object to execute it

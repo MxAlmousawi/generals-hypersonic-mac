@@ -1172,6 +1172,16 @@ else()
 endif()
 
 
+# Hypersonic D-244: build the committed RNG source from an external snapshot so
+# the owner's uncommitted Android diagnostics never need to be touched/stashed.
+if(HYPERSONIC_RANDOMVALUE_SOURCE)
+    if(NOT EXISTS "${HYPERSONIC_RANDOMVALUE_SOURCE}")
+        message(FATAL_ERROR "Missing clean RandomValue source: ${HYPERSONIC_RANDOMVALUE_SOURCE}")
+    endif()
+    list(REMOVE_ITEM GAMEENGINE_SRC Source/Common/RandomValue.cpp)
+    list(APPEND GAMEENGINE_SRC "${HYPERSONIC_RANDOMVALUE_SOURCE}")
+endif()
+
 add_library(corei_gameengine_private INTERFACE)
 add_library(corei_gameengine_public INTERFACE)
 

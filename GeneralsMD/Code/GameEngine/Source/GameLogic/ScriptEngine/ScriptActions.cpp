@@ -8040,6 +8040,10 @@ void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString
 		return;
 #endif
 
+	// D-244 Phase 2: passive dev-harness evidence of the actual valid script target.
+	// The order below remains stock; a target/order is not proof of a launched power.
+	if( TheHypersonicScenario != nullptr )
+		TheHypersonicScenario->noteChallengePowerTarget( teamName, commandAbility, srcObj, bestObj );
 	// already been checked for validity
 	theGroup->groupDoCommandButtonAtObject(commandButton, bestObj, CMD_FROM_SCRIPT);
 }

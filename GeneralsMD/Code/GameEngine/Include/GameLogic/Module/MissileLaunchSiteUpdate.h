@@ -38,6 +38,8 @@
 //         launches from MunitionLaunchPower. LaunchGap is the facility-wide minimum time between two launches of
 //         this module. Everything inside is lost with the facility; launchers outside are killed with it.
 //         ComputerRestockReserve lets a computer player buy missiles here while it keeps that much money.
+//         D-251: PlayerSalvoGap spaces actual human-player lift-offs across this facility's opted-in modules,
+//         after normal preparation/holds. Orders remain available; computer players keep their existing salvos.
 //
 //         Hypersonic @feature cook-off (D-142): Munition = <stored> <launcher> [<cook-off weapon>]. A missile lost on its
 //         launcher (TEL or silo gate killed while it still carries the missile, also when the facility dies and takes
@@ -92,6 +94,7 @@ public:
 	UnsignedInt									m_loadFrames;					///< reload one site from the magazine
 	UnsignedInt									m_regenerateFrames;		///< a lost TEL / gate is replaced after this
 	UnsignedInt									m_launchGapFrames;		///< facility-wide minimum time between launches
+	UnsignedInt m_playerSalvoGapFrames;	///< D-251: human lift-off gap; 0 keeps legacy behavior
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
 	AsciiString									m_siteCoverSubObject;	///< Hypersonic @feature D-199: facility sub-object prefix (01..) hidden while a silo's gate object is out
 };
@@ -176,6 +179,7 @@ private:
 	void updateSortie( Int site );
 	void startPhase( Site &site, Int phase );
 	void fireMissile( Site &site, Object *launcher );
+	UnsignedInt getPlayerSalvoReadyFrame() const;	///< D-251: latest lift-off gap end across opted-in sibling modules
 	void placeLauncher( Object *launcher, Int site, Real fraction ) const;
 	void restockForComputer();
 	void killOutsideLaunchers( Bool silently );
@@ -197,6 +201,7 @@ private:
 	UnsignedInt												m_nextRestockFrame;	///< computer restock: next check
 	Int																m_restockIndex;			///< computer restock: next munition to buy
 	UnsignedInt												m_nextLaunchDelay;	///< Hypersonic @feature D-189: extra exit wait of the next launch (transient: set and used in one call)
+	UnsignedInt m_nextPlayerSalvoFrame;	///< D-251: gap after this module's last human lift-off (saved)
 	std::vector<Int>									m_siteCoverHidden;	///< Hypersonic @feature D-199: cover shown (0) / hidden (1) / not applied yet (-1); drawing only, not saved
 	std::vector<UnsignedInt>					m_siteSortieFrame;	///< Hypersonic @feature D-199: frame each site's gate object was created (drawing only, not saved; 0 after a load)
 };

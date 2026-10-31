@@ -63,6 +63,7 @@ MissileLaunchSiteUpdateModuleData::MissileLaunchSiteUpdateModuleData()
 	m_loadFrames = 0;
 	m_regenerateFrames = 0;
 	m_launchGapFrames = 0;
+	m_playerSalvoGapFrames = 0;
 	m_computerRestockReserve = -1;
 	m_cookOffChance = 0.0f;
 	m_targetRevealLingerFrames = 0;
@@ -104,6 +105,7 @@ void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "ReturnTime",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_returnFrames ) },
 		{ "LoadTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_loadFrames ) },
 		{ "RegenerateTime",					INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_regenerateFrames ) },
+		{ "PlayerSalvoGap", INI::parseDurationUnsignedInt, nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_playerSalvoGapFrames ) },
 		{ "LaunchGap",							INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_launchGapFrames ) },
 		{ "ComputerRestockReserve",	INI::parseInt,									nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_computerRestockReserve ) },
 		{ "CookOffChance",					INI::parsePercentToReal,				nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_cookOffChance ) },					// Hypersonic @feature D-142
@@ -152,6 +154,7 @@ MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData
 	m_siteSortieFrame.assign( m_sites.size(), 0 );
 
 	m_nextLaunchFrame = 0;
+	m_nextPlayerSalvoFrame = 0;
 	m_nextRestockFrame = 0;
 	m_restockIndex = 0;
 	m_nextLaunchDelay = 0;	// Hypersonic @feature D-189
@@ -488,6 +491,30 @@ void MissileLaunchSiteUpdate::startPhase( Site &site, Int phase )
 }
 
 //-------------------------------------------------------------------------------------------------
+// D-251: only human players use the lift-off gap. Read saved timers on this facility's opted-in modules;
+// no player-wide timer, wall clock, extra random draw or order rejection. AI planning/timing stays unchanged.
+UnsignedInt MissileLaunchSiteUpdate::getPlayerSalvoReadyFrame() const
+{
+	const Player *player = getObject()->getControllingPlayer();
+	if( player == nullptr || player->getPlayerType() != PLAYER_HUMAN
+		|| getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames == 0 )
+		return 0;
+
+	UnsignedInt ready = 0;
+	static const NameKeyType key = NAMEKEY("MissileLaunchSiteUpdate");
+	for( BehaviorModule **m = getObject()->getBehaviorModules(); *m; ++m )
+	{
+		if( (*m)->getModuleNameKey() != key )
+			continue;
+		const MissileLaunchSiteUpdate *other = (const MissileLaunchSiteUpdate *)*m;
+		if( other->getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames > 0
+			&& other->m_nextPlayerSalvoFrame > ready )
+			ready = other->m_nextPlayerSalvoFrame;
+	}
+	return ready;
+}
+
+//-------------------------------------------------------------------------------------------------
 // Fire the launcher's own PRIMARY weapon (its missile, with the weapon's scatter, minimum range and
 // upgrades) at the target object's current position, else at the ordered position. A failed shot (the
 // target came inside the minimum range) keeps the missile, and the launcher brings it back.
@@ -507,6 +534,16 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 	weapon->fireWeapon( launcher, &aim, &projectile );
 	if( projectile != INVALID_ID )
 	{
+		// D-251: reserve a gap only after a real lift-off, following the D-084 hold. Sibling modules read
+		// this timer too; the computer player's original launch timing is unchanged.
+		const Player *player = getObject()->getControllingPlayer();
+		if( player != nullptr && player->getPlayerType() == PLAYER_HUMAN
+			&& getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames > 0 )
+			m_nextPlayerSalvoFrame = TheGameLogic->getFrame() + getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames;
+		if( TheHypersonicScenario != nullptr )
+			TheHypersonicScenario->noteAI( "MISSILE LIFTOFF facility=%u launcher=%u missile=%u type=%s",
+				(UnsignedInt)getObject()->getID(), (UnsignedInt)launcher->getID(), (UnsignedInt)projectile,
+				site.m_munition->getName().str() );
 		site.m_munition = nullptr;	// it is on its way
 		handTargetReveal( site, projectile, &aim );	// Hypersonic @feature D-143, D-213
 	}
@@ -799,6 +836,10 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 			break;
 		case PHASE_LAUNCH:
 		{
+			// D-251: hold this prepared launcher at zero until the previous lift-off gap expires.
+			// Never repeat ignition/random hold, reject an order, or slow a computer-player salvo.
+			if( TheGameLogic->getFrame() < getPlayerSalvoReadyFrame() )
+				return;
 			fireMissile( site, launcher );
 			// Hypersonic @feature D-084: stay erected on the pad a moment after the missile leaves
 			if( data->m_postLaunchFrames > 0 )
@@ -1146,6 +1187,10 @@ void MissileLaunchSiteUpdate::xferState( Xfer *xfer, XferVersion version )
 	xfer->xferUnsignedInt( &m_nextLaunchFrame );
 	xfer->xferUnsignedInt( &m_nextRestockFrame );
 	xfer->xferInt( &m_restockIndex );
+	if( version >= 3 )
+		xfer->xferUnsignedInt( &m_nextPlayerSalvoFrame );
+	else if( xfer->getXferMode() == XFER_LOAD )
+		m_nextPlayerSalvoFrame = 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1158,7 +1203,7 @@ void MissileLaunchSiteUpdate::crc( Xfer *xfer )
 	UpdateModule::crc( xfer );
 
 	// magazine, sites and timers
-	xferState( xfer, 2 );
+	xferState( xfer, 3 );
 
 }
 
@@ -1166,13 +1211,14 @@ void MissileLaunchSiteUpdate::crc( Xfer *xfer )
 /** Xfer method
 	* Version Info:
 	* 1: Initial version
-	* 2: Hypersonic @feature D-213 the sites' target reveal */
+	* 2: Hypersonic @feature D-213 the sites' target reveal
+	* 3: Hypersonic @feature D-251 human-player lift-off gap */
 // ------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 

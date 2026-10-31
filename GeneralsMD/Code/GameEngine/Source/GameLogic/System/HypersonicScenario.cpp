@@ -21,12 +21,19 @@
 //
 //         Scenario file: one "Key = values" per line, ';' or '#' starts a comment, keys ignore case.
 //           Map = <map path>                 (default Maps\HypersonicScenario\HypersonicScenario.map)
+//           Campaign = <name> easy|normal|hard    real campaign; preserves mission scripts, AI and victory
+//           ChallengeFast = Yes|No            test only: CH_DebugFast before mission scripts start
 //           Enemy = <PlayerTemplate>          (default FactionAmerica)
+//           IranColor / EnemyColor = <index>    multiplayer colours, defaults 0 (Gold) / 1 (Red); two-side skirmish only
 //           Duration = <seconds>              game time, then the game quits
 //           Seed = <n>, InstantLoad = Yes|No, HideUI = Yes|No
 //           Speed = max|<fps>                 render (= logic) frame rate; default max: as fast as the PC renders
 //           Money / Science / Upgrade / Object / Magazine = <args>   setup, run at game start (see runCommand)
 //           At = <seconds> <command> <args>    a command at that game time
+//           At = <s> BaseStatus <player> <label> <x> <y> <radius>   complete/building structures
+//           At = <s> PlayerStatus <player>    money, living objects and counts per template
+//           At = <s> Protect <tag> Yes|No     test only: object's stock indestructible flag
+//           At = <s> KillBase <player> <label> <x> <y> <radius>   kill structures inside test area
 //           Camera = <seconds> <x> <y> <height> [pitch] [yaw]   or   Camera = <seconds> @<tag> <height> [pitch] [yaw]
 //             (@<template>: follows the highest living object of that template)
 //           CameraFree = <seconds>          the Camera keys stop then: the player moves the camera (manual tests)
@@ -93,6 +100,7 @@
 #include "Common/Upgrade.h"
 #include "Common/BuildAssistant.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/CampaignManager.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GameWindow.h"
@@ -129,6 +137,7 @@
 
 #include <algorithm>
 #include <stdarg.h>
+#include <stdlib.h>
 
 HypersonicScenario *TheHypersonicScenario = nullptr;
 
@@ -212,7 +221,10 @@ static Object *highestOfTemplate( const AsciiString &templateName )
 //-------------------------------------------------------------------------------------------------
 HypersonicScenario::HypersonicScenario() :
 	m_mapName( DEFAULT_MAP ),
+	m_campaignDifficulty( DIFFICULTY_NORMAL ),
 	m_enemyFaction( "FactionAmerica" ),
+	m_iranColor( 0 ),
+	m_enemyColor( 1 ),
 	m_seed( 1 ),
 	m_durationFrames( 30 * LOGICFRAMES_PER_SECOND ),
 	m_instantLoad( FALSE ),
@@ -380,8 +392,33 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 
 	if( is( key, "Map" ) && count > 1 )
 		m_mapName = tokens[1];
+	// Hypersonic @feature (D-244): ordinary campaign launch and difficulty flags.
+	else if( is( key, "Campaign" ) && count > 1 )
+	{
+		m_campaignName = tokens[1];
+		if( count > 2 )
+		{
+			if( is( tokens[2], "easy" ) ) m_campaignDifficulty = DIFFICULTY_EASY;
+			else if( is( tokens[2], "normal" ) || is( tokens[2], "medium" ) ) m_campaignDifficulty = DIFFICULTY_NORMAL;
+			else if( is( tokens[2], "hard" ) ) m_campaignDifficulty = DIFFICULTY_HARD;
+			else event( "ERROR line %d: Campaign difficulty must be easy, normal or hard", line );
+		}
+	}
 	else if( is( key, "Enemy" ) && count > 1 )
 		m_enemyFaction = tokens[1];
+	else if( is( key, "IranColor" ) || is( key, "EnemyColor" ) )
+	{
+		// Explicit multiplayer colour index; malformed/out-of-range values keep the previous/default colour.
+		char *end = nullptr;
+		const long color = count == 2 ? strtol( tokens[1].str(), &end, 10 ) : -1;
+		if( count != 2 || end == tokens[1].str() || *end != 0 || color < 0 ||
+			TheMultiplayerSettings == nullptr || color >= TheMultiplayerSettings->getNumColors() )
+			event( "ERROR line %d: %s requires a valid multiplayer colour index", line, key.str() );
+		else if( is( key, "IranColor" ) )
+			m_iranColor = (Int)color;
+		else
+			m_enemyColor = (Int)color;
+	}
 	else if( is( key, "Duration" ) && count > 1 )
 		m_durationFrames = secondsToFrame( tokens[1] );
 	else if( is( key, "Seed" ) && count > 1 )
@@ -446,7 +483,7 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		cmd.m_args.assign( tokens.begin() + 2, tokens.end() );
 		m_commands.push_back( cmd );
 	}
-	else if( is( key, "Money" ) || is( key, "Science" ) || is( key, "Upgrade" ) || is( key, "Object" ) || is( key, "Magazine" ) )
+	else if( is( key, "Money" ) || is( key, "Science" ) || is( key, "Upgrade" ) || is( key, "Object" ) || is( key, "Magazine" ) || is( key, "ChallengeFast" ) )
 	{
 		Command cmd;
 		cmd.m_frame = -1;
@@ -550,6 +587,32 @@ void HypersonicScenario::startGame()
 	if( m_log )
 		fprintf( m_log, "frame,time,label,id,template,owner,x,y,z,height,hp,maxhp,speed,vspeed,status,model,wallms\n" );
 
+	// Hypersonic @feature (D-244): retain the mission's own players/scripts instead of creating a skirmish.
+	if( isCampaign() )
+	{
+		TheCampaignManager->setCampaign( m_campaignName );
+		m_mapName = TheCampaignManager->getCurrentMap();
+		if( m_mapName.isEmpty() )
+		{
+			event( "ERROR unknown or empty campaign %s", m_campaignName.str() );
+			TheGameEngine->setQuitting( TRUE );
+			return;
+		}
+		TheCampaignManager->setGameDifficulty( m_campaignDifficulty );
+		TheScriptEngine->setGlobalDifficulty( m_campaignDifficulty );
+		TheWritableGlobalData->m_breakTheMovie = FALSE;
+		TheWritableGlobalData->m_initialFile = m_mapName;
+		TheWritableGlobalData->m_mapName = m_mapName;
+		InitRandom( m_seed );
+		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
+		msg->appendIntegerArgument( GAME_SINGLE_PLAYER );
+		msg->appendIntegerArgument( m_campaignDifficulty );
+		msg->appendIntegerArgument( TheCampaignManager->getRankPoints() );
+		event( "starting campaign %s map %s difficulty %d (mission scripts preserved)",
+			m_campaignName.str(), m_mapName.str(), (Int)m_campaignDifficulty );
+		return;
+	}
+
 	const Int iranTemplate = ThePlayerTemplateStore->getTemplateNumByName( "FactionIran" );
 	const Int enemyTemplate = ThePlayerTemplateStore->getTemplateNumByName( m_enemyFaction );
 	if( iranTemplate < 0 || enemyTemplate < 0 )
@@ -612,7 +675,7 @@ void HypersonicScenario::startGame()
 		{
 		GameSlot iranAI;
 		iranAI.setState( (SlotState)m_iranSlotState );
-		iranAI.setColor( 0 );
+		iranAI.setColor( m_iranColor );
 		iranAI.setPlayerTemplate( iranTemplate );
 		iranAI.setStartPos( 0 );
 		iranAI.setTeamNumber( -1 );
@@ -620,7 +683,7 @@ void HypersonicScenario::startGame()
 
 		GameSlot enemyAI;
 		enemyAI.setState( (SlotState)m_enemySlotState );
-		enemyAI.setColor( 1 );
+		enemyAI.setColor( m_enemyColor );
 		enemyAI.setPlayerTemplate( enemyTemplate );
 		enemyAI.setStartPos( 1 );
 		enemyAI.setTeamNumber( -1 );
@@ -637,7 +700,7 @@ void HypersonicScenario::startGame()
 		GameSlot iran;
 		iran.setState( SLOT_PLAYER, UnicodeString( L"Iran" ) );
 		iran.setName( UnicodeString( L"Iran" ) );
-		iran.setColor( 0 );
+		iran.setColor( m_iranColor );
 		iran.setPlayerTemplate( iranTemplate );
 		iran.setStartPos( 0 );
 		iran.setTeamNumber( -1 );
@@ -645,7 +708,7 @@ void HypersonicScenario::startGame()
 
 		GameSlot enemy;
 		enemy.setState( SLOT_EASY_AI );
-		enemy.setColor( 1 );
+		enemy.setColor( m_enemyColor );
 		enemy.setPlayerTemplate( enemyTemplate );
 		enemy.setStartPos( 1 );
 		enemy.setTeamNumber( -1 );
@@ -860,6 +923,17 @@ void HypersonicScenario::onGameStarted()
 		if( m_enemy == nullptr || player->getPlayerTemplate()->getName().compareNoCase( m_enemyFaction ) == 0 )
 			m_enemy = player;
 	}
+	if( isCampaign() )
+	{
+		// D-244: mission scripts own the scene, camera, shroud, input and construction.
+		m_started = TRUE;
+		event( "campaign started: local player %d, enemy player %d, difficulty %d; scripts/AI retained",
+			m_iran ? m_iran->getPlayerIndex() : -1, m_enemy ? m_enemy->getPlayerIndex() : -1,
+			(Int)TheCampaignManager->getGameDifficulty() );
+		while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame < 0 )
+			runCommand( m_commands[m_nextCommand++] );
+		return;
+	}
 	if( m_enemy )
 		m_enemy->setPlayerType( PLAYER_HUMAN, FALSE );	// no AI: it only does what the scenario says
 
@@ -981,7 +1055,24 @@ void HypersonicScenario::runCommand( const Command &cmd )
 	const size_t n = a.size();
 	Coord3D pos;
 
-	if( is( verb, "Object" ) && n >= 6 )
+	if( is( verb, "ChallengeFast" ) && n >= 2 )
+	{
+		// Only explicit scenario setup can enable this; normal campaigns never enter the harness.
+		if( !isCampaign() || m_campaignName.compareNoCase( "IRAN_CHALLENGE" ) != 0 || cmd.m_frame >= 0 )
+		{
+			event( "ERROR line %d: ChallengeFast requires IRAN_CHALLENGE setup", cmd.m_line );
+			return;
+		}
+		ScriptAction *action = newInstance( ScriptAction )( ScriptAction::SET_FLAG );
+		action->setNextAction( nullptr );
+		action->getParameter( 0 )->friend_setString( "CH_DebugFast" );
+		action->getParameter( 0 )->friend_setInt( 0 );
+		action->getParameter( 1 )->friend_setInt( isYes( a[1] ) ? 1 : 0 );
+		TheScriptEngine->friend_executeAction( action );
+		deleteInstance( action );
+		event( "CHALLENGE DEBUG CH_DebugFast=%d (harness setup only)", isYes( a[1] ) ? 1 : 0 );
+	}
+	else if( is( verb, "Object" ) && n >= 6 )
 	{
 		readPos( cmd, 4, &pos );
 		placeObject( a[1], a[2], a[3], pos, n > 6 ? (Real)atof( a[6].str() ) : 0.0f );
@@ -1159,6 +1250,18 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		}
 		event( "voice %s %s: %s", a[1].str(), a[2].str(), !obj ? "no such object" : voice ? voice->getEventName().str() : "no such voice" );
 	}
+	else if( is( verb, "Protect" ) && n >= 3 )
+	{
+		Object *obj = findTagged( a[1] );
+		BodyModuleInterface *body = obj ? obj->getBodyModule() : nullptr;
+		if( body == nullptr )
+		{
+			event( "ERROR line %d: Protect %s: no such object", cmd.m_line, a[1].str() );
+			return;
+		}
+		body->setIndestructible( isYes( a[2] ) );
+		event( "protect %s = %d (harness only)", a[1].str(), isYes( a[2] ) ? 1 : 0 );
+	}
 	else if( is( verb, "Health" ) && n >= 3 )
 	{
 		// Hypersonic @feature (D-141) set an object's health to a percentage of its max health (no damage event)
@@ -1218,6 +1321,74 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		}
 		event( "ready %s: %d special power(s)", a[1].str(), count );
 	}
+	// Hypersonic @feature (D-244): non-mutating diagnostics of real mission objects/construction.
+	else if( is( verb, "BaseStatus" ) && n >= 6 )
+	{
+		Player *player = findPlayer( a[1] );
+		const Real x = (Real)atof( a[3].str() ), y = (Real)atof( a[4].str() );
+		const Real radius = (Real)atof( a[5].str() );
+		if( player == nullptr )
+		{
+			event( "ERROR line %d: BaseStatus unknown player %s", cmd.m_line, a[1].str() );
+			return;
+		}
+		size_t watch = 0;
+		while( watch < m_baseWatches.size() && ( m_baseWatches[watch].m_player != player || m_baseWatches[watch].m_label != a[2] ) )
+			++watch;
+		if( watch == m_baseWatches.size() )
+		{
+			BaseWatch area;
+			area.m_player = player;
+			area.m_owner = a[1]; area.m_label = a[2];
+			area.m_x = x; area.m_y = y; area.m_radius = radius;
+			m_baseWatches.push_back( area );
+		}
+		observeBaseConstruction();
+		Int complete = 0, building = 0;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( player == nullptr || obj->getControllingPlayer() != player || obj->isEffectivelyDead() ||
+				!obj->isKindOf( KINDOF_STRUCTURE ) ) continue;
+			const Coord3D *pos = obj->getPosition();
+			const Real dx = pos->x - x, dy = pos->y - y;
+			if( dx * dx + dy * dy > radius * radius ) continue;
+			if( obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) ) ++building;
+			else ++complete;
+		}
+		AsciiString aliveName;
+		aliveName.format( "CH_%s_Alive", a[2].str() );
+		const TFlag *alive = TheScriptEngine->getFlagByName( aliveName );
+		event( "BASE STATUS %s owner %s complete %d under_construction %d total %d radius %.0f construction_starts %d base_build_enabled %d alive %s",
+			a[2].str(), a[1].str(), complete, building, complete + building, radius,
+			m_baseWatches[watch].m_starts, (Int)player->getCanBuildBase(), alive == nullptr ? "-" : alive->value ? "1" : "0" );
+	}
+	// Hypersonic @feature (D-244 fix 1): test-only visibility after the scene.
+	else if( is( verb, "RevealMap" ) && n >= 2 )
+	{
+		Player *player = findPlayer( a[1] );
+		if( player ) ThePartitionManager->revealMapForPlayerPermanently( player->getPlayerIndex() );
+		event( "RevealMap %s %s", a[1].str(), player ? "revealed (harness only)" : "ERROR unknown player" );
+	}
+	else if( is( verb, "PlayerStatus" ) && n >= 2 )
+	{
+		Player *player = findPlayer( a[1] );
+		if( player == nullptr )
+		{
+			event( "ERROR line %d: PlayerStatus unknown player %s", cmd.m_line, a[1].str() );
+			return;
+		}
+		std::map<AsciiString, Int> counts;
+		Int buildings = 0, units = 0;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->getControllingPlayer() != player || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) ) continue;
+			++counts[obj->getTemplate()->getName()];
+			if( obj->isKindOf( KINDOF_STRUCTURE ) ) ++buildings; else ++units;
+		}
+		event( "PLAYER STATUS %s money %u buildings %d units %d", a[1].str(), player->getMoney()->countMoney(), buildings, units );
+		for( std::map<AsciiString, Int>::const_iterator it = counts.begin(); it != counts.end(); ++it )
+			event( "PLAYER OBJECTS %s %s %d", a[1].str(), it->first.str(), it->second );
+	}
 	else if( is( verb, "Energy" ) && n >= 2 )
 	{
 		// Hypersonic @feature (D-141) the player's power, money and score counters at this moment
@@ -1231,6 +1402,32 @@ void HypersonicScenario::runCommand( const Command &cmd )
 		event( "energy %s: production %d consumption %d money %u buildings_built %d money_spent %d", a[1].str(),
 			player->getEnergy()->getProduction(), player->getEnergy()->getConsumption(), player->getMoney()->countMoney(),
 			score->getTotalBuildingsBuilt(), score->getTotalMoneySpent() );
+	}
+	else if( is( verb, "KillBase" ) && n >= 6 )
+	{
+		Player *player = findPlayer( a[1] );
+		if( player == nullptr )
+		{
+			event( "ERROR line %d: KillBase unknown player %s", cmd.m_line, a[1].str() );
+			return;
+		}
+		const Real x = (Real)atof( a[3].str() ), y = (Real)atof( a[4].str() );
+		const Real radius = (Real)atof( a[5].str() );
+		Int killed = 0;
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; )
+		{
+			Object *next = obj->getNextObject();
+			const Real dx = obj->getPosition()->x - x, dy = obj->getPosition()->y - y;
+			if( obj->getControllingPlayer() == player && !obj->isEffectivelyDead() && obj->isKindOf( KINDOF_STRUCTURE ) &&
+				dx * dx + dy * dy <= radius * radius )
+			{
+				event( "CHALLENGE TEST kill_base %s id %d template %s", a[2].str(), (Int)obj->getID(), obj->getTemplate()->getName().str() );
+				obj->kill();
+				++killed;
+			}
+			obj = next;
+		}
+		event( "CHALLENGE TEST kill_base %s structures %d radius %.0f", a[2].str(), killed, radius );
 	}
 	else if( is( verb, "Kill" ) && n >= 2 )
 	{
@@ -1463,13 +1660,127 @@ void HypersonicScenario::writeLog()
 }
 
 //-------------------------------------------------------------------------------------------------
+void HypersonicScenario::observeBaseConstruction()
+{
+	// Hypersonic @feature (D-244 fix 1): registration is by BaseStatus. Scan every
+	// frame so a whole build between two status samples still has its start logged.
+	for( size_t i = 0; i < m_baseWatches.size(); ++i )
+	{
+		BaseWatch &area = m_baseWatches[i];
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->getControllingPlayer() != area.m_player || obj->isEffectivelyDead() || !obj->isKindOf( KINDOF_STRUCTURE ) ) continue;
+			const Real dx = obj->getPosition()->x - area.m_x, dy = obj->getPosition()->y - area.m_y;
+			if( dx * dx + dy * dy > area.m_radius * area.m_radius || area.m_seen.find( obj->getID() ) != area.m_seen.end() ) continue;
+			area.m_seen[obj->getID()] = TRUE;
+			if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) ) continue;
+			++area.m_starts;
+			Object *builder = TheGameLogic->findObjectByID( obj->getBuilderID() );
+			event( "BASE STATUS %s owner %s construction_start id %d template %s builder %d builder_name %s producer %d progress %.3f construction_starts %d",
+				area.m_label.str(), area.m_owner.str(), (Int)obj->getID(), obj->getTemplate()->getName().str(),
+				(Int)obj->getBuilderID(), builder ? builder->getName().str() : "-", (Int)obj->getProducerID(),
+				obj->getConstructionPercent(), area.m_starts );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::observeChallenge()
+{
+	if( !isCampaign() || m_campaignName.compareNoCase( "IRAN_CHALLENGE" ) != 0 || TheScriptEngine == nullptr )
+		return;
+	static const char *const BASES[] = { "Incirlik", "AinAlAsad", "AlUdeid", "GulfAirbase", "Bagram" };
+	static const char *const TYPES[] = { "Air", "Ground", "Power" };
+	const TCounter *stage = TheScriptEngine->getCounter( "CH_Stage" );
+	if( stage && ( m_challengeValues.find( "CH_Stage" ) == m_challengeValues.end() || m_challengeValues["CH_Stage"] != stage->value ) )
+	{
+		event( "CHALLENGE STAGE CH_Stage=%d", stage->value );
+		m_challengeValues["CH_Stage"] = stage->value;
+	}
+	for( Int b = 0; b < (Int)ARRAY_SIZE( BASES ); ++b )
+	{
+		AsciiString name;
+		name.format( "CH_%s_Alive", BASES[b] );
+		const TFlag *alive = TheScriptEngine->getFlagByName( name );
+		if( alive && ( m_challengeValues.find( name ) == m_challengeValues.end() || m_challengeValues[name] != (Int)alive->value ) )
+		{
+			event( "CHALLENGE BASE %s alive=%d", BASES[b], (Int)alive->value );
+			m_challengeValues[name] = (Int)alive->value;
+		}
+		name.format( "CH_%s_Target", BASES[b] );
+		const TCounter *priorityTarget = TheScriptEngine->getCounter( name );
+		if( priorityTarget && ( m_challengeValues.find( name ) == m_challengeValues.end() || m_challengeValues[name] != priorityTarget->value ) )
+		{
+			event( "CHALLENGE TARGET base=%s priority_target_code=%d", BASES[b], priorityTarget->value );
+			m_challengeValues[name] = priorityTarget->value;
+		}
+		for( Int t = 0; t < (Int)ARRAY_SIZE( TYPES ); ++t )
+		{
+			name.format( "CH_%s_%s", BASES[b], TYPES[t] );
+			const TCounter *counter = TheScriptEngine->getCounter( name );
+			if( counter == nullptr || counter->isCountdownTimer ) continue;
+			std::map<AsciiString, Int>::const_iterator old = m_challengeValues.find( name );
+			if( old == m_challengeValues.end() || old->second != counter->value )
+			{
+				const Int before = old == m_challengeValues.end() ? 0 : old->second;
+				const Int targetCode = priorityTarget ? priorityTarget->value : 0;
+				AsciiString powerName;
+				powerName.format( "CH_%s_LastPower", BASES[b] );
+				const TCounter *lastPower = t == 2 ? TheScriptEngine->getCounter( powerName ) : nullptr;
+				const Int powerKind = lastPower ? lastPower->value : 0;
+				const char *powerLabel = powerKind == 1 ? "A10" : powerKind == 2 ? "Carpet" : powerKind == 3 ? "Spectre" : "none";
+				const char *policy = t == 2 ? ( powerKind == 3 ? "command_sector" : "nearest_key_building" ) :
+					( targetCode == 0 ? "generic_hunt" : "priority_key_building_hunt" );
+				event( "%s base=%s type=%s count=%d delta=%d target_policy=%s priority_target_code=%d power_kind=%s%s",
+					old == m_challengeValues.end() && counter->value == 0 ? "CHALLENGE COUNTER" : "CHALLENGE RAID",
+					BASES[b], TYPES[t], counter->value, counter->value - before,
+					policy, targetCode, powerLabel, powerKind == 3 ? " target_waypoint=Player_1_Start" : "" );
+				m_challengeValues[name] = counter->value;
+			}
+		}
+	}
+	// Current victims are observed rather than predicted from script intent; names/teams
+	// tie every unit back to the base/raid that created it. Never changes AI or RNG.
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->getControllingPlayer() != m_enemy || obj->isEffectivelyDead() || obj->isKindOf( KINDOF_STRUCTURE ) ||
+			obj->isKindOf( KINDOF_PROJECTILE ) || obj->getAI() == nullptr ) continue;
+		Team *team = obj->getTeam();
+		const AsciiString teamName = team ? team->getName() : AsciiString( "-" );
+		if( !obj->getName().startsWith( "CH_" ) && !teamName.startsWith( "CH_" ) ) continue;
+		Object *victim = obj->getAI()->getCurrentVictim();
+		const ObjectID victimID = victim ? victim->getID() : INVALID_ID;
+		std::map<ObjectID, ObjectID>::const_iterator old = m_challengeTargets.find( obj->getID() );
+		if( old != m_challengeTargets.end() && old->second == victimID ) continue;
+		event( "CHALLENGE UNIT id=%d name=%s team=%s template=%s target_id=%d target_name=%s target_template=%s x=%.0f y=%.0f",
+			(Int)obj->getID(), obj->getName().str(), teamName.str(), obj->getTemplate()->getName().str(),
+			(Int)victimID, victim ? victim->getName().str() : "-", victim ? victim->getTemplate()->getName().str() : "-",
+			obj->getPosition()->x, obj->getPosition()->y );
+		m_challengeTargets[obj->getID()] = victimID;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void HypersonicScenario::noteChallengePowerTarget( const AsciiString &team, const AsciiString &command,
+	const Object *source, const Object *target )
+{
+	if( !isCampaign() || m_campaignName.compareNoCase( "IRAN_CHALLENGE" ) != 0 || !team.startsWith( "CH_" ) ||
+		source == nullptr || target == nullptr ) return;
+	event( "CHALLENGE POWER_TARGET team=%s command=%s source_id=%d target_id=%d target_name=%s target_template=%s x=%.0f y=%.0f status=valid_target_order",
+		team.str(), command.str(), (Int)source->getID(), (Int)target->getID(), target->getName().str(),
+		target->getTemplate()->getName().str(), target->getPosition()->x, target->getPosition()->y );
+}
+
+//-------------------------------------------------------------------------------------------------
 void HypersonicScenario::logicUpdate()
 {
 	if( !m_started || m_finished )
 		return;
 	const Int frame = (Int)TheGameLogic->getFrame();
+	observeBaseConstruction();
 	while( m_nextCommand < m_commands.size() && m_commands[m_nextCommand].m_frame <= frame )
 		runCommand( m_commands[m_nextCommand++] );
+	observeChallenge();
 	writeLog();
 	if( frame % STRIKE_CHECK_FRAMES == 0 )
 		updateStrikes( FALSE );	// Hypersonic @feature (D-110)
@@ -2063,6 +2374,10 @@ void HypersonicScenario::writeTeamResult( const char *winner )
 void HypersonicScenario::applyCamera()
 {
 	if( m_cameraKeys.empty() || TheTacticalView == nullptr )
+		return;
+	// Hypersonic @feature (D-244 fix 1): a later first key must leave the opening
+	// mission camera in control until that time (previously key 0 applied early).
+	if( (Int)TheGameLogic->getFrame() < m_cameraKeys[0].m_frame )
 		return;
 	// Hypersonic @feature CameraFree: from then on the player's camera, with the normal zoom limits again
 	if( m_cameraFreeFrame >= 0 && (Int)TheGameLogic->getFrame() >= m_cameraFreeFrame )

@@ -73,6 +73,10 @@ SpecialAbilityUpdate::SpecialAbilityUpdate( Thing *thing, const ModuleData* modu
 {
   m_captureFlashPhase = 0.0f;
   m_active = false;
+  m_salvoLeft = 0;
+  m_salvoNextFrame = 0;
+  m_salvoTargetID = INVALID_ID;
+  m_salvoTargetPos.zero();
   m_prepFrames = 0;
   m_animFrames = 0;
   m_targetID = INVALID_ID;
@@ -206,9 +210,12 @@ UpdateSleepTime SpecialAbilityUpdate::update()
   //This also means some things might be left around like timed charges to detonate.
   if( getObject()->isEffectivelyDead() )
   {
+    m_salvoLeft = 0;
     onExit( TRUE );
     return calcSleepTime();
   }
+
+  updateAlmasSalvo(); // Hypersonic D-253: later missiles of an Almas salvo, even after the ability itself ended
 
   if( !m_active ) // Not active.
     return calcSleepTime();
@@ -1265,6 +1272,58 @@ Bool SpecialAbilityUpdate::continuePreparation()
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-253): one guided Almas without changing the normal weapon selection, resetting the Sadid
+// clip, or leaving an attack order running. Returns true only when a projectile was created (fireWeapon's own
+// Bool means clip reload, not launch success).
+Bool SpecialAbilityUpdate::fireAlmasMissile(ObjectID targetID, const Coord3D& pos)
+{
+  Object *object = getObject();
+  const SpecialPowerTemplate *spTemplate = getSpecialAbilityUpdateModuleData()->m_specialPowerTemplate;
+  Weapon *weapon = object->getWeaponInWeaponSlot(SECONDARY_WEAPON);
+  Object *target = TheGameLogic->findObjectByID(targetID);
+  Bool valid = targetID != INVALID_ID
+    ? target && TheActionManager->canDoSpecialPowerAtObject(object, target, CMD_FROM_AI, spTemplate, 0, TRUE)
+    : TheActionManager->canDoSpecialPowerAtLocation(object, &pos, CMD_FROM_AI, spTemplate, nullptr, 0, TRUE);
+  if (!weapon || !valid)
+    return false;
+  ObjectID projectileID = INVALID_ID;
+  if (target)
+    weapon->fireWeapon(object, target, &projectileID);
+  else
+    weapon->fireWeapon(object, &pos, &projectileID);
+  // D-254: the special power's cooldown clock (button) starts when the LAST missile of the salvo has left, not at the
+  // first one: its readiness check would refuse the second missile (see markAlmasSalvoDone).
+  return projectileID != INVALID_ID;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-254): starts the ability's cooldown clock (same 45 s as the Almas clip reload).
+void SpecialAbilityUpdate::markAlmasSalvoDone()
+{
+  if (SpecialPowerModuleInterface *spm = getMySPM())
+    spm->markSpecialPowerTriggered(nullptr);
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-253): the missiles of an Almas salvo after the first, SalvoDelay apart. A target that is no
+// longer valid (dead, out of sight) ends the salvo; the remaining missiles stay in the clip.
+void SpecialAbilityUpdate::updateAlmasSalvo()
+{
+  if (m_salvoLeft <= 0 || TheGameLogic->getFrame() < m_salvoNextFrame)
+    return;
+  if (!fireAlmasMissile(m_salvoTargetID, m_salvoTargetPos))
+  {
+    m_salvoLeft = 0;
+    markAlmasSalvoDone();
+    return;
+  }
+  --m_salvoLeft;
+  if (m_salvoLeft <= 0)
+    markAlmasSalvoDone();
+  m_salvoNextFrame = TheGameLogic->getFrame() + getSpecialAbilityUpdateModuleData()->m_salvoDelayFrames;
+}
+
+//-------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::triggerAbilityEffect()
 {
   const SpecialAbilityUpdateModuleData* data = getSpecialAbilityUpdateModuleData();
@@ -1305,22 +1364,19 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
     // weapon selection, resetting the Sadid clip, or leaving an attack order running.
     case SPECIAL_IRAN_ALMAS_STRIKE:
     {
-      Weapon *weapon = object->getWeaponInWeaponSlot(SECONDARY_WEAPON);
-      Object *target = TheGameLogic->findObjectByID(m_targetID);
-      Bool valid = m_targetID != INVALID_ID
-        ? target && TheActionManager->canDoSpecialPowerAtObject(object, target, CMD_FROM_AI, spTemplate, 0, TRUE)
-        : TheActionManager->canDoSpecialPowerAtLocation(object, &m_targetPos, CMD_FROM_AI, spTemplate, nullptr, 0, TRUE);
-      if (weapon && valid)
+      if (fireAlmasMissile(m_targetID, m_targetPos))
       {
-        // fireWeapon's Bool means clip reload, not launch success; use the created projectile ID.
-        ObjectID projectileID = INVALID_ID;
-        if (target)
-          weapon->fireWeapon(object, target, &projectileID);
+        const Int shots = getSpecialAbilityUpdateModuleData()->m_salvoShots;
+        if (shots > 1)
+        {
+          m_salvoLeft = shots - 1;
+          m_salvoNextFrame = TheGameLogic->getFrame() + getSpecialAbilityUpdateModuleData()->m_salvoDelayFrames;
+          m_salvoTargetID = m_targetID;
+          m_salvoTargetPos = m_targetPos;
+          setWakeFrame(getObject(), UPDATE_SLEEP_NONE);
+        }
         else
-          weapon->fireWeapon(object, &m_targetPos, &projectileID);
-        SpecialPowerModuleInterface *spm = getMySPM();
-        if (projectileID != INVALID_ID && spm)
-          spm->markSpecialPowerTriggered(nullptr);
+          markAlmasSalvoDone();
       }
       break;
     }
@@ -2046,13 +2102,14 @@ void SpecialAbilityUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: Hypersonic D-253 Almas salvo state */
 // ------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 2;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2103,6 +2160,15 @@ void SpecialAbilityUpdate::xfer( Xfer *xfer )
 
   // capture flash phase
   xfer->xferReal( &m_captureFlashPhase );
+
+  // Hypersonic D-253: pending Almas salvo
+  if( version >= 2 )
+  {
+    xfer->xferInt( &m_salvoLeft );
+    xfer->xferUnsignedInt( &m_salvoNextFrame );
+    xfer->xferObjectID( &m_salvoTargetID );
+    xfer->xferCoord3D( &m_salvoTargetPos );
+  }
 
 }
 

@@ -34,6 +34,7 @@
 
 #include "Common/AsciiString.h"
 #include "Common/GameType.h"
+#include "Common/GameCommon.h"
 
 #include <map>
 #include <stdio.h>
@@ -56,6 +57,7 @@ public:
 	void clientUpdate();			///< client: start of each GameClient::update: UI, camera, screenshots, quit
 
 	Bool isInstantLoad() const { return m_instantLoad; }
+	Bool isCampaign() const { return m_campaignName.isNotEmpty(); } // Hypersonic @feature (D-244)
 	Bool isAIBattle() const { return m_aiBattle; }	///< Hypersonic @feature (D-071 AI battle harness) a normal skirmish between two AIs
 	const AsciiString &getMapName() const { return m_mapName; }
 
@@ -64,6 +66,8 @@ public:
 	Bool isLegacyMunitionPicker() const { return m_legacyMunitionPicker; }
 	Bool isD122MunitionPicker() const { return m_d122MunitionPicker; }	///< Hypersonic @feature (D-189) MunitionPicker = D122
 	void noteMunitionLaunch( const char *power, const Object *target );
+	// D-244 Phase 2: valid script command target/order, not confirmation that a power launched.
+	void noteChallengePowerTarget( const AsciiString &team, const AsciiString &command, const Object *source, const Object *target );
 
 	// Hypersonic @feature (D-126) IranTeamTarget = Legacy: the Iran AIs choose their enemy and approach path the stock way
 	// (comparison runs). noteAI writes an AI line to events.txt; sideLabel names a player as the battle files do.
@@ -115,6 +119,8 @@ private:
 	void parseLine( std::vector<AsciiString> &tokens, Int line );
 	void runCommand( const Command &cmd );
 	void writeLog();
+	void observeBaseConstruction(); // Hypersonic @feature (D-244 fix 1): real foundation starts, every logic frame
+	void observeChallenge(); // Hypersonic @feature (D-244 Phase 2): passive stage, raid and target trace
 	void logObject( Object *obj, const AsciiString &label );
 	void event( const char *format, ... );
 
@@ -175,7 +181,11 @@ private:
 	AsciiString									m_scenarioFile;
 	AsciiString									m_outputDir;
 	AsciiString									m_mapName;
+	AsciiString m_campaignName; // Hypersonic @feature (D-244)
+	GameDifficulty m_campaignDifficulty;
 	AsciiString									m_enemyFaction;
+	Int m_iranColor; ///< IranColor: multiplayer colour index, default 0 (Gold)
+	Int m_enemyColor; ///< EnemyColor: multiplayer colour index, default 1 (Red)
 	Int													m_seed;
 	Int													m_durationFrames;
 	Bool												m_instantLoad;
@@ -215,6 +225,19 @@ private:
 	std::vector<LogRequest>			m_logRequests;
 	std::map<AsciiString, ObjectID>	m_tags;
 	std::map<ObjectID, Tracked>	m_tracked;
+	// Only the harness watches these areas; never changes players, AI or construction.
+	struct BaseWatch
+	{
+		BaseWatch() : m_player( nullptr ), m_x( 0 ), m_y( 0 ), m_radius( 0 ), m_starts( 0 ) {}
+		Player *m_player;
+		AsciiString m_owner, m_label;
+		Real m_x, m_y, m_radius;
+		Int m_starts;
+		std::map<ObjectID, Bool> m_seen;
+	};
+	std::vector<BaseWatch> m_baseWatches;
+	std::map<AsciiString, Int> m_challengeValues;
+	std::map<ObjectID, ObjectID> m_challengeTargets;
 
 	Player*											m_iran;
 	Player*											m_enemy;
