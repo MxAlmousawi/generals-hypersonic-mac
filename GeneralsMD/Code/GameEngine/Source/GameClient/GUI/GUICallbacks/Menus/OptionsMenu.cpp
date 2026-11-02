@@ -964,6 +964,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	if (TheGameEngine->getQuitting())
 		return;
 	OptionsLayout = layout;
+	// Hypersonic @fix (D-258): a Ctrl + wheel zoom-out change still waiting for its delayed save is written first, so
+	// the menu reads (and an Accept keeps) the new value
+	if (TheLookAtTranslator)
+		TheLookAtTranslator->flushZoomOutChange();
 	if (!pref)
 	{
 		pref = NEW OptionPreferences;
@@ -1284,14 +1288,24 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	if( comboBoxCameraZoomOut )
 	{
 		GadgetComboBoxReset( comboBoxCameraZoomOut );
-		GadgetComboBoxSetMaxDisplay( comboBoxCameraZoomOut, OptionPreferences::getCameraZoomOutChoiceCount() );
-		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut310", L"310 (Classic)" ), color );
-		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut550", L"550 (Default)" ), color );
-		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut650", L"650" ), color );
-		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut750", L"750" ), color );
-		GadgetComboBoxAddEntry( comboBoxCameraZoomOut, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut850", L"850" ), color );
-		DEBUG_ASSERTCRASH( OptionPreferences::getCameraZoomOutChoiceCount() == 5, ("camera zoom-out entries") );
-		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut, OptionPreferences::findCameraZoomOutIndex( TheGlobalData->m_maxCameraHeight ) );
+		// D-258: every choice (310, 350 ... 850; 6 rows shown, the list scrolls); only 310 and 550 carry a name
+		GadgetComboBoxSetMaxDisplay( comboBoxCameraZoomOut, 6 );
+		const Int defaultIndex = OptionPreferences::getCameraZoomOutDefaultIndex();
+		for( Int i = 0; i < OptionPreferences::getCameraZoomOutChoiceCount(); ++i )
+		{
+			UnicodeString entry;
+			if( i == 0 )
+				entry = TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut310", L"310 (Classic)" );
+			else if( i == defaultIndex )
+				entry = TheGameText->FETCH_OR_SUBSTITUTE( "GUI:HypersonicCameraZoomOut550", L"550 (Default)" );
+			else
+				entry.format( L"%d", (Int)OptionPreferences::getCameraZoomOutChoice( i ) );
+			GadgetComboBoxAddEntry( comboBoxCameraZoomOut, entry, color );
+		}
+		// the saved choice (in the main menu the running height is the shell map's 550, D-223), else the current one
+		const Real saved = pref->getCameraZoomOut();
+		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut,
+			OptionPreferences::findCameraZoomOutIndex( saved > 0.0f ? saved : TheGlobalData->m_maxCameraHeight ) );
 	}
 
 	//Check if level was never set and default to setting most suitable for system.

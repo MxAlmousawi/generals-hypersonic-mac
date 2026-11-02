@@ -888,9 +888,10 @@ Bool OptionPreferences::getShowMoneyPerMinute() const
 	return FALSE;
 }
 
-// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223)
-static const Real s_cameraZoomOutChoices[] = { 310.0f, 550.0f, 650.0f, 750.0f, 850.0f };
-enum { CAMERA_ZOOM_OUT_CHOICES = sizeof( s_cameraZoomOutChoices ) / sizeof( s_cameraZoomOutChoices[0] ), CAMERA_ZOOM_OUT_DEFAULT = 1 };
+// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223; D-258: every 50 from 350 to 850, for Ctrl + wheel)
+static const Real s_cameraZoomOutChoices[] = { 310.0f, 350.0f, 400.0f, 450.0f, 500.0f, 550.0f, 600.0f, 650.0f, 700.0f,
+	750.0f, 800.0f, 850.0f };
+enum { CAMERA_ZOOM_OUT_CHOICES = sizeof( s_cameraZoomOutChoices ) / sizeof( s_cameraZoomOutChoices[0] ), CAMERA_ZOOM_OUT_DEFAULT = 5 };
 
 Int OptionPreferences::getCameraZoomOutChoiceCount()
 {
@@ -950,6 +951,28 @@ void OptionPreferences::applyCameraZoomOut( Real height )
 	TheWritableGlobalData->m_maxCameraHeight = height;
 	if( TheTacticalView != nullptr )
 		TheTacticalView->applyMaxCameraHeightChange( oldMax, height );
+}
+
+// Hypersonic @feature (Generals Hypersonic D-258): Ctrl + mouse wheel steps through the choices
+Real OptionPreferences::stepCameraZoomOut( Real height, Int steps )
+{
+	Int index = findCameraZoomOutIndex( height ) + steps;
+	if( index < 0 )
+		index = 0;
+	if( index >= CAMERA_ZOOM_OUT_CHOICES )
+		index = CAMERA_ZOOM_OUT_CHOICES - 1;
+	return s_cameraZoomOutChoices[ index ];
+}
+
+void OptionPreferences::saveCameraZoomOut( Real height )
+{
+	OptionPreferences pref;	// reads the player's current Options.ini, so other settings are kept
+	AsciiString value;
+	value.format( "%d", (Int)height );
+	if( pref["CameraZoomOut"] == value )
+		return;
+	pref["CameraZoomOut"] = value;
+	pref.write();
 }
 
 Real OptionPreferences::getGameWindowTransitionSpeedMultiplier() const
