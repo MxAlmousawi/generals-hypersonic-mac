@@ -279,6 +279,8 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	// Hypersonic @feature (Generals Hypersonic D-245) terminal cluster release: the carrier is gone after its last release
 	{ "ClusterReleaseCarrierVanishes",	INI::parseBool,										nullptr,							offsetof(WeaponTemplate, m_clusterReleaseCarrierVanishes) },
 	{ "ClusterReleaseVanishFX",		INI::parseFXList,										nullptr,							offsetof(WeaponTemplate, m_clusterReleaseVanishFX) },
+	// Hypersonic @feature (Generals Hypersonic D-261) released warheads leave level and fall this long (the D-062 drop arc)
+	{ "ClusterReleaseDropTime",		INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseDropTime) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
 	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
@@ -393,6 +395,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterReleaseFinalSpeed			= 0.0f;	// Hypersonic @feature (D-215)
 	m_clusterReleaseCarrierVanishes	= FALSE;	// Hypersonic @feature (D-245)
 	m_clusterReleaseVanishFX				= nullptr;
+	m_clusterReleaseDropTime				= 0;	// Hypersonic @feature (D-261)
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;

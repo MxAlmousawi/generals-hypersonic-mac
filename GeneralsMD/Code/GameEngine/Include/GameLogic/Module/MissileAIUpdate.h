@@ -240,7 +240,7 @@ private:
 	// Hypersonic @feature one-by-one release (D-162), a weapon with ClusterReleaseInterval: see updateClusterRelease
 	Int										m_releaseCount;						///< warheads released so far (-1: not planned yet)
 	UnsignedInt						m_releaseStartFrame;			///< frame of the first release
-	UnsignedInt						m_releaseImpactFrame;			///< frame this missile lands on its aim point
+	UnsignedInt						m_releaseImpactFrame;			///< frame this missile lands on its aim point; (D-261) ClusterReleaseDropTime: raised to its last warhead's landing
 	Real									m_releaseInterval;				///< frames between releases
 	Real									m_releaseSpeedFactor;			///< top speed factor while releasing (1 = none)
 	Real									m_releaseFinalFactor;			///< (D-215) top speed factor once m_releaseFinalIn runs out

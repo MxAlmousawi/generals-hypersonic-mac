@@ -1891,9 +1891,24 @@ void MissileAIUpdate::releaseClusterWarhead()
 	}
 	if ((Real)now + frames >= (Real)m_releaseImpactFrame)
 		frames = (Real)m_releaseImpactFrame - (Real)now - 1.0f;
-	const UnsignedInt flightFrames = (UnsignedInt)max((Int)2, (Int)REAL_TO_INT_CEIL(frames));
+	UnsignedInt flightFrames = (UnsignedInt)max((Int)2, (Int)REAL_TO_INT_CEIL(frames));
+	Real startVZ = vel.z;
 
-	w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, vel.z);
+	// Hypersonic @feature drop time (Generals Hypersonic D-261, Qadr, owner: "splitting and falling", not boosting down):
+	// with ClusterReleaseDropTime each warhead leaves level (start vertical speed 0: the D-062 drop arc, steepest at the
+	// ground) and falls exactly that long, wherever its spot is; it may land after the missile would have. Only a
+	// vanishing carrier (ClusterReleaseCarrierVanishes) uses it, so nothing waits on the missile's own landing: the
+	// impact frame becomes the last warhead's landing (the aim-point reveal lingers until then, endTargetReveal).
+	// Not for leftovers released on the ground (tossExhaust sets the impact 3 frames ahead): they keep the short timing.
+	const UnsignedInt dropFrames = w->getClusterReleaseDropTime();
+	if (dropFrames > 0 && m_releaseImpactFrame > now + 3)
+	{
+		flightFrames = max((UnsignedInt)2, dropFrames);
+		startVZ = 0.0f;
+		m_releaseImpactFrame = max(m_releaseImpactFrame, now + flightFrames);
+	}
+
+	w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, startVZ);
 }
 
 //-------------------------------------------------------------------------------------------------
