@@ -269,6 +269,9 @@ public:
 	/// Hypersonic @feature one-by-one release (D-162): after the launch, leave with this vertical speed (dist/frame; the
 	/// carrier's), so a warhead released from a diving missile does not start level. Projectiles without a fixed path ignore it.
 	virtual void projectileSetStartVerticalSpeed(Real vz) {}
+	/// Hypersonic @feature cone release (D-267): after the launch, leave with this horizontal speed too (dist/frame). The end
+	/// point and the flight time stay. Projectiles without a fixed path ignore it.
+	virtual void projectileSetStartHorizontalSpeed(Real vx, Real vy) {}
 };
 
 //-------------------------------------------------------------------------------------------------

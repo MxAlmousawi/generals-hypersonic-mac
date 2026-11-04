@@ -1726,7 +1726,9 @@ void MissileAIUpdate::updateClusterRelease()
 		// again with it starting after the planned last release, until that frame stays the same (at most 8 passes).
 		const Real finalFactor = w->getClusterReleaseFinalSpeed();
 		m_releaseFinalFactor = (finalFactor > 0.0f) ? max(0.1f, finalFactor) : 0.0f;
-		const Real interval = (Real)w->getClusterReleaseInterval();
+		// Hypersonic @feature cone release (D-267): with ClusterReleaseConeSpeed all warheads leave in the same frame
+		const Bool together = w->getClusterReleaseConeSpeed() > 0.0f;
+		const Real interval = together ? 0.0f : (Real)w->getClusterReleaseInterval();
 		Int finalIn = -1;
 		UnsignedInt left = 1;
 		Real start = 0.0f;
@@ -1756,7 +1758,7 @@ void MissileAIUpdate::updateClusterRelease()
 				Real scale = 1.0f;
 				if (need > (Real)left && need > 0.0f)
 					scale = (Real)left / need;
-				m_releaseInterval = max(1.0f, interval * scale);
+				m_releaseInterval = together ? 0.0f : max(1.0f, interval * scale);
 				start = max(0.0f, (Real)left - lead * scale - (Real)(count - 1) * m_releaseInterval);
 			}
 			if (m_releaseFinalFactor <= 0.0f || pass >= 7)
@@ -1901,14 +1903,44 @@ void MissileAIUpdate::releaseClusterWarhead()
 	// impact frame becomes the last warhead's landing (the aim-point reveal lingers until then, endTargetReveal).
 	// Not for leftovers released on the ground (tossExhaust sets the impact 3 frames ahead): they keep the short timing.
 	const UnsignedInt dropFrames = w->getClusterReleaseDropTime();
+	Coord3D startVel;
+	Bool coneRelease = FALSE;
 	if (dropFrames > 0 && m_releaseImpactFrame > now + 3)
 	{
 		flightFrames = max((UnsignedInt)2, dropFrames);
 		startVZ = 0.0f;
+
+		// Hypersonic @feature cone release (Generals Hypersonic D-267, Qadr, owner: "just try to make it realistic"): a real
+		// cluster warhead opens at speed and its submunitions carry on along the flight in a widening cone, slowed a little by
+		// drag and bent down by gravity. Each warhead flies from the carrier to its spot at about ClusterReleaseConeSpeed (the
+		// farther the spot, the later it lands; a fixed pattern of +-10% so they do not move as one, no random numbers: the
+		// logic RNG stream stays). Its start blends the carrier's velocity with the straight line to its spot, and starts
+		// 15% shallower so that the path droops. Same spots; only the path and the landing frame change.
+		const Real coneSpeed = w->getClusterReleaseConeSpeed();
+		if (coneSpeed > 0.0f && count > 1)
+		{
+			const Real step = (Real)((k * 7) % count) / (Real)(count - 1);	// 0..1, mixed along the slots
+			Coord3D to;
+			to.x = point.x - here->x;
+			to.y = point.y - here->y;
+			to.z = point.z - here->z;
+			const Real frames3D = to.length() / (coneSpeed * (0.9f + 0.2f * step));
+			flightFrames = (UnsignedInt)max((Int)2, (Int)REAL_TO_INT_CEIL(frames3D));
+			const Real inherit = w->getClusterReleaseConeInherit();
+			const Real straight = 1.0f / (Real)flightFrames;
+			startVel.x = inherit * vel.x + (1.0f - inherit) * to.x * straight;
+			startVel.y = inherit * vel.y + (1.0f - inherit) * to.y * straight;
+			startVel.z = 0.85f * (inherit * vel.z + (1.0f - inherit) * to.z * straight);
+			startVZ = startVel.z;
+			coneRelease = TRUE;
+		}
 		m_releaseImpactFrame = max(m_releaseImpactFrame, now + flightFrames);
 	}
 
-	w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, startVZ);
+	if (coneRelease)
+		w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, startVZ, &startVel);
+	else
+		w->releaseClusterWarhead(obj, m_launcherID, &point, flightFrames, startVZ);
 }
 
 //-------------------------------------------------------------------------------------------------

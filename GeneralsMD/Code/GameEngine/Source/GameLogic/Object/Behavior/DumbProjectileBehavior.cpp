@@ -122,6 +122,8 @@ DumbProjectileBehavior::DumbProjectileBehavior( Thing *thing, const ModuleData* 
 	m_flightPathEnd.zero();
 	m_currentFlightPathStep = 0;
 	m_ballisticStartVZ = 0.0f;
+	m_ballisticStartVX = 0.0f;
+	m_ballisticStartVY = 0.0f;
 	m_extraBonusFlags = 0;
 
   m_hasDetonated = FALSE;
@@ -432,6 +434,21 @@ void DumbProjectileBehavior::projectileSetStartVerticalSpeed(Real vz)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature cone release (D-267): a BallisticDrop path leaves with this horizontal speed (dist/frame); the path
+// points are recomputed. Same end point, same flight time.
+//-------------------------------------------------------------------------------------------------
+void DumbProjectileBehavior::projectileSetStartHorizontalSpeed(Real vx, Real vy)
+{
+	m_ballisticStartVX = vx;
+	m_ballisticStartVY = vy;
+	if (m_flightPathSegments > 0 && m_currentFlightPathStep == 0 && getDumbProjectileBehaviorModuleData()->m_ballisticDrop)
+	{
+		if (!calcFlightPath(false))
+			TheGameLogic->destroyObject(getObject());
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 {
@@ -459,11 +476,31 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 		Real s0 = m_ballisticStartVZ * (Real)(m_flightPathSegments - 1);
 		if (s0 < dz)
 			s0 = dz;
+		// D-267: the same shape sideways: a start speed gives the start slope, the rest eases to the end point. It may not
+		// carry the warhead past its end point: at most 1.5x the straight line along it (the end slope stays forward).
+		const Real dx = b.x - a.x;
+		const Real dy = b.y - a.y;
+		const Real frames = (Real)(m_flightPathSegments - 1);
+		Real sx = (m_ballisticStartVX != 0.0f || m_ballisticStartVY != 0.0f) ? m_ballisticStartVX * frames : dx;
+		Real sy = (m_ballisticStartVX != 0.0f || m_ballisticStartVY != 0.0f) ? m_ballisticStartVY * frames : dy;
+		const Real dist = sqrtf(sqr(dx) + sqr(dy));
+		const Real along = (dist > 0.01f) ? (sx * dx + sy * dy) / dist : 0.0f;
+		if (dist <= 0.01f)
+		{
+			sx = 0.0f;
+			sy = 0.0f;
+		}
+		else if (along > 1.5f * dist)
+		{
+			const Real cut = 1.5f * dist / along;
+			sx *= cut;
+			sy *= cut;
+		}
 		for (Int i = 0; i < m_flightPathSegments; ++i)
 		{
 			const Real u = (Real)i / (Real)(m_flightPathSegments - 1);
-			m_flightPath[i].x = a.x + u * (b.x - a.x);
-			m_flightPath[i].y = a.y + u * (b.y - a.y);
+			m_flightPath[i].x = a.x + sx * u + (dx - sx) * u * u;
+			m_flightPath[i].y = a.y + sy * u + (dy - sy) * u * u;
 			m_flightPath[i].z = a.z + s0 * u + (dz - s0) * u * u;
 		}
 		return true;
@@ -816,6 +853,7 @@ void DumbProjectileBehavior::crc( Xfer *xfer )
 	* 1: Initial version
 	* 2: TheSuperHackers @bugfix Added m_currentFlightPathStep for mid-flight save/load.
 	* 3: Hypersonic @feature m_ballisticStartVZ (D-162)
+	* 4: Hypersonic @feature m_ballisticStartVX/VY (D-267)
 	*/
 // ------------------------------------------------------------------------------------------------
 void DumbProjectileBehavior::xfer( Xfer *xfer )
@@ -825,7 +863,7 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 	// Hypersonic @bugfix (D-246, Codex review): always version 3. Under RETAIL_COMPATIBLE_XFER_SAVE (our VC6 build) stock
 	// saved version 1, which drops the flight-path step and the D-162 start speed: a bomb, Almas or missile warhead
 	// in flight restarted its path after a load. A Hypersonic save never loads in the retail game anyway.
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 4;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -883,6 +921,12 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 
 	if( version >= 3 )
 		xfer->xferReal( &m_ballisticStartVZ );
+
+	if( version >= 4 )
+	{
+		xfer->xferReal( &m_ballisticStartVX );
+		xfer->xferReal( &m_ballisticStartVY );
+	}
 
 }
 

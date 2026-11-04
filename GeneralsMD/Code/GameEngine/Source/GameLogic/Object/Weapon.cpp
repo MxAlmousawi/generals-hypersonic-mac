@@ -281,6 +281,9 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "ClusterReleaseVanishFX",		INI::parseFXList,										nullptr,							offsetof(WeaponTemplate, m_clusterReleaseVanishFX) },
 	// Hypersonic @feature (Generals Hypersonic D-261) released warheads leave level and fall this long (the D-062 drop arc)
 	{ "ClusterReleaseDropTime",		INI::parseDurationUnsignedInt,					nullptr,							offsetof(WeaponTemplate, m_clusterReleaseDropTime) },
+	// Hypersonic @feature (Generals Hypersonic D-267) cone release: the warheads carry on with the missile, spreading in a cone
+	{ "ClusterReleaseConeSpeed",		INI::parseVelocityReal,									nullptr,							offsetof(WeaponTemplate, m_clusterReleaseConeSpeed) },
+	{ "ClusterReleaseConeInherit",	INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_clusterReleaseConeInherit) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
 	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
@@ -396,6 +399,8 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterReleaseCarrierVanishes	= FALSE;	// Hypersonic @feature (D-245)
 	m_clusterReleaseVanishFX				= nullptr;
 	m_clusterReleaseDropTime				= 0;	// Hypersonic @feature (D-261)
+	m_clusterReleaseConeSpeed				= 0.0f;	// Hypersonic @feature (D-267)
+	m_clusterReleaseConeInherit			= 0.0f;
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;
@@ -2052,7 +2057,7 @@ static void launchClusterWarheads(const WeaponTemplate* warheadWeapon, Int count
 // exactly 'frames' frames and leaving with the carrier's vertical speed; produced by and crediting the launcher (the
 // silo) when it still exists, like launchClusterWarheads.
 //-------------------------------------------------------------------------------------------------
-void WeaponTemplate::releaseClusterWarhead(const Object* carrier, ObjectID launcherID, const Coord3D* point, UnsignedInt frames, Real startVZ) const
+void WeaponTemplate::releaseClusterWarhead(const Object* carrier, ObjectID launcherID, const Coord3D* point, UnsignedInt frames, Real startVZ, const Coord3D* startVel) const
 {
 	if (!isClusterWeapon() || carrier == nullptr || point == nullptr)
 		return;
@@ -2077,6 +2082,8 @@ void WeaponTemplate::releaseClusterWarhead(const Object* carrier, ObjectID launc
 	pui->projectileLaunchAtObjectOrPosition(nullptr, point, carrier, PRIMARY_WEAPON, 0, m_clusterWeapon, nullptr);
 	pui->projectileSetStartVerticalSpeed(startVZ);
 	pui->projectileSetFlightFrames(max(frames, (UnsignedInt)2));
+	if (startVel != nullptr)	// Hypersonic @feature cone release (D-267)
+		pui->projectileSetStartHorizontalSpeed(startVel->x, startVel->y);
 	if (launcher != nullptr)
 		warhead->getExperienceTracker()->setExperienceSink(launcher->getID());
 }
