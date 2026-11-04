@@ -178,6 +178,8 @@ W3DView::W3DView()
 	//Enhancements from CNC3 WST 4/15/2003. JSC Integrated 5/20/03.
 	m_scriptedState = 0;
 	m_CameraArrivedAtWaypointOnPathFlag = false;	// Scripts for polling camera reached targets
+	m_freeCamera = false;							// Hypersonic @feature scenario free camera (D-272)
+	m_freeCameraLens = false;
 	m_isCameraSlaved = false;						// This is for 3DSMax camera playback
 	m_useRealZoomCam = false;						// true;	//WST 10/18/2002
 	m_shakerAngles.X =0.0f;							// Proper camera shake generator & sources
@@ -379,7 +381,10 @@ void W3DView::buildCameraTransform( Matrix3D *transform, const Vector3 &sourcePo
 
 	// build new camera transform
 	transform->Make_Identity();
-	transform->Look_At( sourcePos, targetPos, 0 );
+	if (m_freeCamera)	// Hypersonic @feature scenario free camera (D-272): can look up, unlike the pitch
+		transform->Look_At( m_freeCameraEye, m_freeCameraTarget, 0 );
+	else
+		transform->Look_At( sourcePos, targetPos, 0 );
 
 	//WST 11/12/2002 New camera shaker system
 	// TheSuperHackers @tweak The camera shaker is now decoupled from the render update.
@@ -765,7 +770,7 @@ void W3DView::updateCameraClipPlanes(const Matrix3D &transform)
 {
 	Real farZ;
 
-	if (TheGlobalData->m_drawEntireTerrain)
+	if (TheGlobalData->m_drawEntireTerrain || m_freeCamera)	// Hypersonic @feature (D-272): looking up, the terrain gives no far plane
 	{
 		farZ = 100000.0f;
 	}
@@ -919,6 +924,7 @@ void W3DView::set3DCameraLookAt(const Coord3D &pos, const Coord3D &dir, Real rol
 //-------------------------------------------------------------------------------------------------
 void W3DView::reset()
 {
+	setFreeCamera( nullptr, nullptr, 0.0f );	// Hypersonic @feature (D-272)
 	View::reset();
 
 	// Just in case...
@@ -1691,7 +1697,8 @@ void W3DView::update()
 
 	// render all of the visible Drawables
 	/// @todo this needs to use a real region partition or something
-	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawDrawable, nullptr );
+	// Hypersonic @feature (D-272): the view region is where the screen meets the ground, none when looking up
+	TheGameClient->iterateDrawablesInRegion( m_freeCamera ? nullptr : &axisAlignedRegion, drawDrawable, nullptr );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2077,7 +2084,7 @@ void W3DView::draw()
 	TheGameClient->resetRenderedObjectCount();
 
 	TheDisplay->beginBatch();
-	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
+	TheGameClient->iterateDrawablesInRegion( m_freeCamera ? nullptr : &axisAlignedRegion, drawablePostDraw, this );	// Hypersonic @feature (D-272)
 	TheDisplay->endBatch();
 
 	TheGameClient->flushTextBearingDrawables();
@@ -2299,6 +2306,34 @@ void W3DView::setZoomToDefault()
 
 //-------------------------------------------------------------------------------------------------
 /** Set the horizontal field of view angle */
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature scenario free camera (Generals Hypersonic D-272, release clips): only the scenario harness calls this.
+void W3DView::setFreeCamera( const Coord3D *eye, const Coord3D *target, Real fovDegrees )
+{
+	m_freeCamera = eye != nullptr && target != nullptr;
+	if (m_freeCamera)
+	{
+		m_freeCameraEye.Set( eye->x, eye->y, eye->z );
+		m_freeCameraTarget.Set( target->x, target->y, target->z );
+		if ((m_freeCameraEye - m_freeCameraTarget).Length() < 0.01f)
+			m_freeCameraTarget.X += 1.0f;	// Look_At needs two different points
+	}
+	if (m_3DCamera)
+	{
+		if (m_freeCamera && fovDegrees > 0.0f)
+		{
+			m_3DCamera->Set_View_Plane( fovDegrees * PI / 180.0f, -1 );
+			m_freeCameraLens = true;
+		}
+		else if (m_freeCameraLens)
+		{
+			m_3DCamera->Set_View_Plane( m_FOV, -1 );
+			m_freeCameraLens = false;
+		}
+	}
+	m_recalcCamera = true;
+}
+
 //-------------------------------------------------------------------------------------------------
 void W3DView::setFieldOfView( Real angle )
 {

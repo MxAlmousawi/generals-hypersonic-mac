@@ -100,6 +100,22 @@ private:
 		Real				m_yaw;				///< degrees
 	};
 
+	/// Hypersonic @feature free camera (D-272): CameraEye = <s> <x y | @tag> <h> <x y | @tag | ahead> <h or distance> [fov], or <s> off
+	struct EyeKey
+	{
+		Int					m_frame;
+		Bool				m_off;
+		Bool				m_eyeFollow;
+		AsciiString	m_eyeTag;
+		Real				m_eyeX, m_eyeY, m_eyeH;		///< m_eyeH above the ground, or above the followed object
+		Int					m_lookMode;							///< 0 = point, 1 = object, 2 = ahead of the eye's object
+		AsciiString	m_lookTag;
+		Real				m_lookX, m_lookY, m_lookH;	///< m_lookH above the ground or object; ahead: the distance
+		Real				m_fov;									///< degrees, 0 = the game's lens
+		Coord3D			m_lastEye, m_lastLook;		///< where it resolved last: a followed object that is gone stays there
+		Bool				m_haveEye, m_haveLook;
+	};
+
 	struct LogRequest
 	{
 		AsciiString	m_what;				///< object tag, or else a template name (every object of it)
@@ -130,6 +146,8 @@ private:
 	Object *placeObject( const AsciiString &tag, const AsciiString &owner, const AsciiString &templateName,
 		const Coord3D &pos, Real angleDegrees );
 	void applyCamera();
+	void applyFreeCamera();												///< Hypersonic @feature (D-272)
+	Bool resolveEyeKey( EyeKey &k, Coord3D &eye, Coord3D &look );	///< FALSE: its object has not existed yet
 	void takeScreenshot();
 	void finish( const char *winner = nullptr );
 
@@ -197,6 +215,7 @@ private:
 	Int													m_enemySlotState;
 	Int													m_lowDetail;				///< LowDetail: -1 not given (AI battle: yes), 0 no, 1 yes
 	Int													m_drawEvery;				///< DrawEvery: render one frame in N (1: every frame)
+	Bool												m_sky;					///< Hypersonic @feature (D-272) Sky = Yes
 	Int													m_cameraFreeFrame;	///< Hypersonic @feature CameraFree: the Camera keys stop here (-1: never)
 	FILE*												m_battle;						///< battle.csv
 	Bool												m_legacyMunitionPicker;	///< Hypersonic @feature (D-110) MunitionPicker = Legacy
@@ -220,6 +239,8 @@ private:
 	Int													m_eliminations;			///< team battle: players out so far
 
 	std::vector<Command>				m_commands;			///< in file order; timed ones run when their frame comes
+	std::vector<EyeKey>				m_eyeKeys;			///< Hypersonic @feature (D-272) sorted by frame
+	Bool										m_freeCameraOn;
 	std::vector<CameraKey>			m_cameraKeys;		///< sorted by frame
 	std::vector<Int>						m_shotFrames;		///< sorted, unique
 	std::vector<LogRequest>			m_logRequests;

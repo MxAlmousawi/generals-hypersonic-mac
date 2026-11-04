@@ -241,6 +241,8 @@ public:
 	virtual Real getTerrainHeightAtPivot() { return m_terrainHeightAtPivot; }
 	virtual Real getCurrentHeightAboveGround() { return m_currentHeightAboveGround; }
 
+	/// Hypersonic @feature scenario free camera (D-272): eye and target in world space, fovDegrees 0 = keep; eye null = off.
+	virtual void setFreeCamera( const Coord3D *eye, const Coord3D *target, Real fovDegrees ) {}
 	virtual void setFieldOfView( Real angle ) { m_FOV = angle; }				///< Set the horizontal field of view angle
 	virtual Real getFieldOfView() { return m_FOV; }								///< Get the horizontal field of view angle
 

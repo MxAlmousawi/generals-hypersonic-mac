@@ -37,6 +37,9 @@
 //           Camera = <seconds> <x> <y> <height> [pitch] [yaw]   or   Camera = <seconds> @<tag> <height> [pitch] [yaw]
 //             (@<template>: follows the highest living object of that template)
 //           CameraFree = <seconds>          the Camera keys stop then: the player moves the camera (manual tests)
+//           CameraEye = <seconds> <x y | @tag> <height> <x y | @tag | ahead> <height or distance> [fov]   free camera for
+//           clips (D-272): the eye and the point it looks at, heights above the ground or the tagged object, can look up;
+//           keys interpolate. CameraEye = <seconds> off back to the Camera keys. Sky = Yes draws the sky box.
 //           Screenshot = <seconds>,  Screenshots = <from> <to> <every msec>
 //           Log = <tag or template> <every msec>
 //         Players are "Iran" (the local player), "Enemy" and "Neutral". Positions are world x y on the ground.
@@ -235,6 +238,8 @@ HypersonicScenario::HypersonicScenario() :
 	m_enemySlotState( SLOT_BRUTAL_AI ),
 	m_lowDetail( -1 ),
 	m_drawEvery( 1 ),
+	m_sky( FALSE ),
+	m_freeCameraOn( FALSE ),
 	m_cameraFreeFrame( -1 ),
 	m_battle( nullptr ),
 	m_legacyMunitionPicker( FALSE ),
@@ -517,6 +522,67 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		while( at < m_cameraKeys.size() && m_cameraKeys[at].m_frame <= cam.m_frame )
 			++at;
 		m_cameraKeys.insert( m_cameraKeys.begin() + at, cam );
+	}
+	else if( is( key, "Sky" ) && count > 1 )	// Hypersonic @feature (D-272)
+		m_sky = is( tokens[1], "Yes" );
+	else if( is( key, "CameraEye" ) && count > 2 )	// Hypersonic @feature (D-272)
+	{
+		EyeKey k;
+		k.m_frame = secondsToFrame( tokens[1] );
+		k.m_off = is( tokens[2], "off" );
+		k.m_eyeFollow = FALSE;
+		k.m_eyeX = k.m_eyeY = k.m_eyeH = k.m_lookX = k.m_lookY = k.m_lookH = k.m_fov = 0.0f;
+		k.m_lookMode = 0;
+		k.m_haveEye = k.m_haveLook = FALSE;
+		if( !k.m_off )
+		{
+			size_t next = 2;
+			if( tokens[next].startsWith( "@" ) )
+			{
+				k.m_eyeFollow = TRUE;
+				k.m_eyeTag = tokens[next].str() + 1;
+				next += 1;
+			}
+			else if( count > next + 1 )
+			{
+				k.m_eyeX = (Real)atof( tokens[next].str() );
+				k.m_eyeY = (Real)atof( tokens[next + 1].str() );
+				next += 2;
+			}
+			if( count > next )
+				k.m_eyeH = (Real)atof( tokens[next++].str() );
+			if( count > next && tokens[next].startsWith( "@" ) )
+			{
+				k.m_lookMode = 1;
+				k.m_lookTag = tokens[next++].str() + 1;
+			}
+			else if( count > next && is( tokens[next], "ahead" ) )
+			{
+				k.m_lookMode = 2;
+				next += 1;
+			}
+			else if( count > next + 1 )
+			{
+				k.m_lookX = (Real)atof( tokens[next].str() );
+				k.m_lookY = (Real)atof( tokens[next + 1].str() );
+				next += 2;
+			}
+			if( count > next )
+				k.m_lookH = (Real)atof( tokens[next++].str() );
+			if( count > next )
+				k.m_fov = (Real)atof( tokens[next++].str() );
+			const Bool eyeOk = k.m_eyeFollow ? k.m_eyeTag.isNotEmpty() : TRUE;
+			const Bool lookOk = k.m_lookMode == 1 ? k.m_lookTag.isNotEmpty() : ( k.m_lookMode == 2 ? k.m_eyeFollow : TRUE );
+			if( next != count || count < 5 || !eyeOk || !lookOk )
+			{
+				event( "ERROR line %d: bad CameraEye (ahead needs an @tag eye)", line );
+				return;
+			}
+		}
+		size_t at = 0;
+		while( at < m_eyeKeys.size() && m_eyeKeys[at].m_frame <= k.m_frame )
+			++at;
+		m_eyeKeys.insert( m_eyeKeys.begin() + at, k );
 	}
 	else if( is( key, "Screenshot" ) && count > 1 )
 	{
@@ -2429,6 +2495,130 @@ void HypersonicScenario::applyCamera()
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature free camera (Generals Hypersonic D-272, release clips): an eye and a point to look at, so the camera
+// can look up at a missile, stand on the ground or ride on a unit. Scenario harness only.
+Bool HypersonicScenario::resolveEyeKey( EyeKey &k, Coord3D &eye, Coord3D &look )
+{
+	Object *eyeObject = nullptr;
+	if( k.m_eyeFollow )
+	{
+		eyeObject = findTagged( k.m_eyeTag );
+		if( eyeObject == nullptr )
+			eyeObject = highestOfTemplate( k.m_eyeTag );
+		if( eyeObject )
+		{
+			k.m_lastEye = *eyeObject->getPosition();
+			k.m_lastEye.z += k.m_eyeH;
+			k.m_haveEye = TRUE;
+		}
+	}
+	else
+	{
+		k.m_lastEye.x = k.m_eyeX;
+		k.m_lastEye.y = k.m_eyeY;
+		k.m_lastEye.z = TheTerrainLogic->getGroundHeight( k.m_eyeX, k.m_eyeY ) + k.m_eyeH;
+		k.m_haveEye = TRUE;
+	}
+	if( !k.m_haveEye )
+		return FALSE;
+	eye = k.m_lastEye;
+	if( k.m_lookMode == 1 )
+	{
+		Object *lookObject = findTagged( k.m_lookTag );
+		if( lookObject == nullptr )
+			lookObject = highestOfTemplate( k.m_lookTag );
+		if( lookObject )
+		{
+			k.m_lastLook = *lookObject->getPosition();
+			k.m_lastLook.z += k.m_lookH;
+			k.m_haveLook = TRUE;
+		}
+	}
+	else if( k.m_lookMode == 2 )
+	{
+		if( eyeObject )
+		{
+			const Vector3 forward = eyeObject->getTransformMatrix()->Get_X_Vector();
+			k.m_lastLook.x = eye.x + forward.X * k.m_lookH;
+			k.m_lastLook.y = eye.y + forward.Y * k.m_lookH;
+			k.m_lastLook.z = eye.z + forward.Z * k.m_lookH;
+			k.m_haveLook = TRUE;
+		}
+	}
+	else
+	{
+		k.m_lastLook.x = k.m_lookX;
+		k.m_lastLook.y = k.m_lookY;
+		k.m_lastLook.z = TheTerrainLogic->getGroundHeight( k.m_lookX, k.m_lookY ) + k.m_lookH;
+		k.m_haveLook = TRUE;
+	}
+	if( !k.m_haveLook )
+		return FALSE;
+	look = k.m_lastLook;
+	return TRUE;
+}
+
+void HypersonicScenario::applyFreeCamera()
+{
+	if( m_sky )
+		TheWritableGlobalData->m_drawSkyBox = TRUE;	// reset when a game ends; the maps' scripts normally own this
+	if( m_eyeKeys.empty() || TheTacticalView == nullptr )
+		return;
+	const Real frame = (Real)TheGameLogic->getFrame();
+	size_t next = 0;
+	while( next < m_eyeKeys.size() && (Real)m_eyeKeys[next].m_frame <= frame )
+		++next;
+	Bool on = next > 0 && !m_eyeKeys[next - 1].m_off;
+	Coord3D eye, look;
+	Real fov = 0.0f;
+	if( on )
+	{
+		EyeKey &a = m_eyeKeys[next - 1];
+		EyeKey &b = next < m_eyeKeys.size() && !m_eyeKeys[next].m_off ? m_eyeKeys[next] : a;
+		Real t = 0.0f;
+		if( b.m_frame > a.m_frame )
+			t = ( frame - (Real)a.m_frame ) / (Real)( b.m_frame - a.m_frame );
+		Coord3D eyeA, lookA, eyeB, lookB;
+		const Bool haveA = resolveEyeKey( a, eyeA, lookA );
+		const Bool haveB = resolveEyeKey( b, eyeB, lookB );
+		if( !haveA && !haveB )
+			on = FALSE;	// its object has not existed yet: wait
+		else
+		{
+			if( !haveA ) { eyeA = eyeB; lookA = lookB; }
+			if( !haveB ) { eyeB = eyeA; lookB = lookA; }
+			eye.x = eyeA.x + ( eyeB.x - eyeA.x ) * t;
+			eye.y = eyeA.y + ( eyeB.y - eyeA.y ) * t;
+			eye.z = eyeA.z + ( eyeB.z - eyeA.z ) * t;
+			look.x = lookA.x + ( lookB.x - lookA.x ) * t;
+			look.y = lookA.y + ( lookB.y - lookA.y ) * t;
+			look.z = lookA.z + ( lookB.z - lookA.z ) * t;
+			// a key without a lens keeps the other key's
+			const Real fovA = a.m_fov > 0.0f ? a.m_fov : b.m_fov;
+			const Real fovB = b.m_fov > 0.0f ? b.m_fov : a.m_fov;
+			fov = fovA + ( fovB - fovA ) * t;
+		}
+	}
+	if( !on )
+	{
+		if( m_freeCameraOn )
+		{
+			TheTacticalView->setFreeCamera( nullptr, nullptr, 0.0f );
+			TheTacticalView->setZoomLimited( TRUE );	// the Camera keys turn it off again if they are in use
+			m_freeCameraOn = FALSE;
+		}
+		return;
+	}
+	m_freeCameraOn = TRUE;
+	// the pivot under the eye: the terrain is drawn around it and the sounds are heard from it
+	Coord3D pivot = eye;
+	pivot.z = TheTerrainLogic->getGroundHeight( eye.x, eye.y );
+	TheTacticalView->setZoomLimited( FALSE );
+	TheTacticalView->lookAt( &pivot );
+	TheTacticalView->setFreeCamera( &eye, &look, fov );
+}
+
+//-------------------------------------------------------------------------------------------------
 void HypersonicScenario::takeScreenshot()
 {
 	const UnsignedInt frame = TheGameLogic->getFrame();
@@ -2538,4 +2728,5 @@ void HypersonicScenario::clientUpdate()
 	}
 
 	applyCamera();
+	applyFreeCamera();	// Hypersonic @feature (D-272)
 }
