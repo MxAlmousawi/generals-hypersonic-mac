@@ -33,6 +33,7 @@
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
+#include "Common/HangWatch.h"
 #include "Common/OptionPreferences.h"	// Hypersonic @fix (D-223) camera zoom-out choice
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
@@ -1209,6 +1210,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 {
+	HangWatch::beginLongWork(); // Hypersonic @feature (D-274) Loading a map is not a hang.
 
 	#ifdef DUMP_PERF_STATS
 	__int64 startTime64;
@@ -2500,6 +2502,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	//ReAllows quit menu to work during loading scene
 	//setGameLoading(FALSE);
 	setLoadingMap( FALSE );
+
+	HangWatch_logMatchHeader(loadingSaveGame); // Hypersonic @feature (D-274)
 
 #ifdef DUMP_PERF_STATS
 	GetPrecisionTimer(&endTime64);

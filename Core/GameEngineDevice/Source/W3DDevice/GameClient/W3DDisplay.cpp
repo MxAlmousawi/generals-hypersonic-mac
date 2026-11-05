@@ -44,6 +44,7 @@ static void drawFramerateBar();
 #include "Common/FramePacer.h"
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
+#include "Common/HangWatch.h"
 #include "Common/PerfTimer.h"
 #include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
@@ -2119,6 +2120,7 @@ AGAIN:
 				}
 				else
 				{
+					HangWatch::setStage(HangWatch::Stage_Present); // Hypersonic @feature (D-274)
 					WW3D::End_Render();
 				}
 			}

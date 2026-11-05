@@ -32,6 +32,7 @@
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/GameEngine.h"
+#include "Common/HangWatch.h"
 #include "Common/GameState.h"
 #include "Common/GameStateMap.h"
 #include "Common/LatchRestore.h"
@@ -544,6 +545,7 @@ AsciiString GameState::findNextSaveFilename( UnicodeString desc )
 SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 													SaveFileType saveType, SnapshotType which )
 {
+	HangWatch::beginLongWork();	// Hypersonic @feature (D-274) saving is not a hang
 
 	// if there is no filename, this is a new file being created, find an appropriate filename
 	if( filename.isEmpty() )
@@ -639,6 +641,7 @@ SaveResult GameState::missionSave()
 // ------------------------------------------------------------------------------------------------
 SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 {
+	HangWatch::beginLongWork(); // Hypersonic @feature (D-274) Loading a save is not a hang.
 
 	// sanity check for file
 	if( doesSaveGameExist( gameInfo.filename ) == FALSE )

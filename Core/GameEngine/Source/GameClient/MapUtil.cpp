@@ -35,6 +35,7 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/file.h"
 #include "Common/GlobalData.h"
+#include "Common/HangWatch.h"
 #include "Common/GameState.h"
 #include "Common/GameEngine.h"
 #include "Common/NameKeyGenerator.h"
@@ -437,6 +438,7 @@ void MapCache::writeCacheINI( const AsciiString &mapDir )
 
 void MapCache::updateCache()
 {
+	HangWatch::beginLongWork(); // Hypersonic @feature (D-274) Listing the maps can take a while the first time.
 	setFPMode();
 
 	const AsciiString mapDir = getMapDir();

@@ -35,6 +35,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/ActionManager.h"
 #include "Common/GameEngine.h"
+#include "Common/HangWatch.h"
 #include "Common/GameState.h"
 #include "Common/Recorder.h"
 #include "Common/GameUtility.h"
@@ -748,7 +749,9 @@ void GameClient::update()
 	// redraw all views, update the GUI
 	//if(TheGameLogic->getFrame() >= 2)
 
+		HangWatch::setStage(HangWatch::Stage_ClientDraw); // Hypersonic @feature (D-274)
 		TheDisplay->DRAW();
+		HangWatch::setStage(HangWatch::Stage_ClientUi);
 	}
 
 	{
