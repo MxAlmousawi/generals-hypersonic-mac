@@ -1953,7 +1953,13 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 		}
 
 		const Coord3D frameDeltaPos = m_pos - m_lastPos;
-		const Real frameStep = 1 - (INT_TO_REAL(particleNum) / particleCount);
+		Real frameStep = 1 - (INT_TO_REAL(particleNum) / particleCount);
+
+		// Hypersonic @feature (Generals Hypersonic D-285): stock spreads a frame's particles over the emitter's path from
+		// where it was last frame, so a single particle per frame always starts a whole frame behind (15 units at 450 a
+		// second: a gap between a missile and its flame). With EmitAtParent the spread ends at the emitter's position now.
+		if (m_template != nullptr && m_template->m_emitAtParent)
+			frameStep = max(0.0f, 1.0f - INT_TO_REAL(particleNum + 1) / particleCount);
 
 		Coord3D emissionAdjustment;	// this is the adjustment for inter-frame emission
 		emissionAdjustment.x = frameStep * frameDeltaPos.x;
@@ -3035,6 +3041,7 @@ const FieldParse ParticleSystemTemplate::m_fieldParseTable[] =
 	{ "IsHollow",								INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isEmissionVolumeHollow ) },
 	{ "IsGroundAligned",				INI::parseIndexList,		GroundAlignmentTypeNames,		offsetof( ParticleSystemTemplate, m_particleAlignment ) },
 	{ "IsEmitAboveGroundOnly",	INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isEmitAboveGroundOnly) },
+	{ "EmitAtParent",						INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_emitAtParent) },	// Hypersonic @feature (D-285)
 	{ "IsParticleUpTowardsEmitter",	INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isParticleUpTowardsEmitter) },
 
 	{ "WindMotion",					INI::parseIndexList, WindMotionNames, offsetof( ParticleSystemTemplate, m_windMotion ) },
@@ -3139,6 +3146,7 @@ ParticleSystemTemplate::ParticleSystemTemplate( const AsciiString &name ) :
 	m_name(name)
 {
 	m_slaveTemplate = nullptr;
+	m_emitAtParent = FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------

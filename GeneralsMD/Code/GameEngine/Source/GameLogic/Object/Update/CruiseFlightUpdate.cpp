@@ -66,6 +66,9 @@ static const Real DIVE_CURVE_FINAL_FRAMES = 3.0f;
 // is left for the straight, tightening dive once the impact point lies this far below the horizon (a normal curve
 // stays near DiveCurveAngle)
 static const Real DIVE_CURVE_MAX_LINE_OF_SIGHT = PI * 40.0f / 180.0f;
+// Hypersonic @feature steering limit (D-288): the dive starts this many frames of flight before the impact point would
+// fall inside the tightest turn SteeringLimit allows (the turn rate needs that time to build up)
+static const Real STEERING_LEAD_FRAMES = 20.0f;
 // Hypersonic @feature salvos (D-152): a drone that left its launcher this long ago no longer counts for a new salvo member
 static const UnsignedInt SALVO_WINDOW_FRAMES = LOGICFRAMES_PER_SECOND * 3;
 // ... impact point draws tried for the wanted spacing (the farthest one is kept when none reaches it)
@@ -103,6 +106,7 @@ CruiseFlightUpdateModuleData::CruiseFlightUpdateModuleData()
 	m_diveAngle = PI * 35.0f / 180.0f;
 	m_pitchRate = PI / 6.0f / LOGICFRAMES_PER_SECOND;	// 30 degrees per second
 	m_turnRate = PI / 4.0f / LOGICFRAMES_PER_SECOND;	// 45 degrees per second
+	m_steeringLimit = 0.0f;
 	m_diveEaseFrames = 0;
 	m_diveCurveAngle = 0.0f;
 	m_diveSpeedFactor = 1.0f;
@@ -136,6 +140,7 @@ void CruiseFlightUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "DiveAngle",					INI::parseAngleReal,						nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveAngle ) },
 		{ "PitchRate",					INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_pitchRate ) },
 		{ "TurnRate",						INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_turnRate ) },
+		{ "SteeringLimit",			INI::parseAngularVelocityReal,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_steeringLimit ) },	// Hypersonic @feature (D-288)
 		{ "DiveEaseTime",				INI::parseDurationUnsignedInt,	nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveEaseFrames ) },	// Hypersonic @feature (D-090)
 		{ "DiveCurveAngle",			INI::parseAngleReal,						nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveCurveAngle ) },	// Hypersonic @feature (D-152)
 		{ "DiveSpeedFactor",		INI::parsePercentToReal,				nullptr, offsetof( CruiseFlightUpdateModuleData, m_diveSpeedFactor ) },	// Hypersonic @feature (D-152)
@@ -487,6 +492,33 @@ void CruiseFlightUpdate::startFlight()
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-292): a drone that starts in mid air (the diving warhead of the Shahed Swarm, launched by its
+// carrier drone) flies like a facility drone from there on: same cruise, dive and SteeringLimit, so it no longer copies
+// the ground below it. It leaves in the carrier's direction of flight (its transform is level while it climbs or sinks).
+//-------------------------------------------------------------------------------------------------
+void CruiseFlightUpdate::startInAir( const Coord3D *impact, const Coord3D *velocity )
+{
+	Object *obj = getObject();
+	if( impact == nullptr || m_state != FLIGHT_ON_LAUNCHER || obj->isEffectivelyDead() )
+		return;
+	m_impact = *impact;
+	m_impact.z = TheTerrainLogic->getGroundHeight( m_impact.x, m_impact.y );
+	startFlight();
+	if( velocity != nullptr )
+	{
+		const Real horizontal = sqrtf( velocity->x * velocity->x + velocity->y * velocity->y );
+		if( horizontal > 0.01f )
+		{
+			m_yaw = (Real)atan2( velocity->y, velocity->x );
+			m_pitch = (Real)atan2( velocity->z, horizontal );
+		}
+	}
+	setFlightTransform( obj->getPosition() );
+	m_leaveFrame = 0;	// never part of a facility salvo (D-152)
+	setWakeFrame( obj, UPDATE_SLEEP_NONE );
+}
+
+//-------------------------------------------------------------------------------------------------
 // Booster burn-out: the spent booster drops away (BoosterOCL, created in the drone's frame) and the model hides it.
 //-------------------------------------------------------------------------------------------------
 void CruiseFlightUpdate::dropBooster()
@@ -630,6 +662,22 @@ void CruiseFlightUpdate::fly()
 			m_state = FLIGHT_DIVE;
 	}
 
+	// Hypersonic @feature steering limit (D-288): the tightest downward turn is a circle of radius speed / SteeringLimit
+	// (at the dive speed). Once the impact point is about to fall inside it the drone could no longer come down on it, so
+	// it starts down now, even while still climbing (a target close to the launcher, or up a slope).
+	const Bool limited = data->m_steeringLimit > 0.0f;
+	if( limited && m_state == FLIGHT_CLIMB_CRUISE && -dz > 0.0f )
+	{
+		const Real radius = speed * ( data->m_diveSpeedFactor > 1.0f ? data->m_diveSpeedFactor : 1.0f ) / data->m_steeringLimit;
+		const Real lead = speed * STEERING_LEAD_FRAMES;
+		const Real outX = horizontal - lead * Cos( m_pitch ) - radius * Sin( m_pitch );
+		const Real outZ = dz - lead * Sin( m_pitch ) + radius * Cos( m_pitch );
+		if( outX * outX + outZ * outZ <= radius * radius )
+			m_state = FLIGHT_DIVE;
+	}
+	// ... and once the impact point lies behind it, it has missed: it does not turn back, it goes down where it is
+	const Bool missed = limited && m_state == FLIGHT_DIVE && dx * Cos( m_yaw ) + dy * Sin( m_yaw ) <= 0.0f;
+
 	// Hypersonic @feature (D-152): where the dive began (the dive speed and the dive curve are measured from there)
 	if( m_state == FLIGHT_DIVE && m_diveStartDist <= 0.0f )
 	{
@@ -684,14 +732,27 @@ void CruiseFlightUpdate::fly()
 			pitchRate *= PULL_UP_RATE_FACTOR;	// rising ground close ahead: pull up harder so it clears it
 	}
 
+	// Hypersonic @feature steering limit (D-288): always the last word, also over the tightened steering close to the
+	// impact point and the hard pull-up over a hill
+	if( missed )
+	{
+		wantedPitch = -PI / 2.0f;
+		pitchRate = data->m_steeringLimit;
+	}
+	if( limited && pitchRate > data->m_steeringLimit )
+		pitchRate = data->m_steeringLimit;
+	if( limited && turnRate > data->m_steeringLimit )
+		turnRate = data->m_steeringLimit;
+
 	Real pitchStep = clampReal( wantedPitch - m_pitch, -pitchRate, pitchRate );
 
 	// Hypersonic @feature smooth dive (D-090): in the dive the pitch rate changes by at most PitchRate / DiveEaseTime
 	// per frame and slows down before the wanted pitch is reached (no sudden start or stop of the pitch-over). The
 	// tightened steering close to the impact point (above PitchRate) is not eased, so the dive still ends on it.
-	if( m_state == FLIGHT_DIVE && data->m_diveEaseFrames > 0 && pitchRate <= data->m_pitchRate )
+	// With a SteeringLimit (D-288) every pitch change is eased.
+	if( data->m_diveEaseFrames > 0 && ( limited || ( m_state == FLIGHT_DIVE && pitchRate <= data->m_pitchRate ) ) )
 	{
-		Real accel = data->m_pitchRate / (Real)data->m_diveEaseFrames;
+		Real accel = ( pitchRate > data->m_pitchRate ? pitchRate : data->m_pitchRate ) / (Real)data->m_diveEaseFrames;
 		Real error = wantedPitch - m_pitch;
 		Real wanted = sqrtf( 2.0f * accel * (Real)fabs( error ) );
 		if( wanted > pitchRate )
@@ -710,16 +771,16 @@ void CruiseFlightUpdate::fly()
 		m_pitch = -PI / 2.0f;
 		m_pitchSpeed = 0.0f;
 	}
-	if( horizontal > 1.0f )
+	if( horizontal > 1.0f && !missed )
 	{
 		Real yawError = normalizeAngle( (Real)atan2( dy, dx ) - m_yaw );
 		Real yawStep = clampReal( yawError, -turnRate, turnRate );
 		// Hypersonic @feature banked turns (D-152): the turn rate changes by at most TurnRate / TurnEaseTime per frame and
 		// slows down before the heading is reached (no snapping onto a new heading). The tightened steering close to the
 		// impact point (above TurnRate) is not eased, so the dive still ends on it.
-		if( data->m_turnEaseFrames > 0 && turnRate <= data->m_turnRate )
+		if( data->m_turnEaseFrames > 0 && ( limited || turnRate <= data->m_turnRate ) )
 		{
-			Real accel = data->m_turnRate / (Real)data->m_turnEaseFrames;
+			Real accel = ( turnRate > data->m_turnRate ? turnRate : data->m_turnRate ) / (Real)data->m_turnEaseFrames;
 			Real wanted = sqrtf( 2.0f * accel * (Real)fabs( yawError ) );
 			if( wanted > turnRate )
 				wanted = turnRate;

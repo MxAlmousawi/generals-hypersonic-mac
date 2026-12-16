@@ -284,6 +284,8 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	// Hypersonic @feature (Generals Hypersonic D-267) cone release: the warheads carry on with the missile, spreading in a cone
 	{ "ClusterReleaseConeSpeed",		INI::parseVelocityReal,									nullptr,							offsetof(WeaponTemplate, m_clusterReleaseConeSpeed) },
 	{ "ClusterReleaseConeInherit",	INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_clusterReleaseConeInherit) },
+	{ "ClusterReleaseAlongPath",	INI::parseBool,													nullptr,							offsetof(WeaponTemplate, m_clusterReleaseAlongPath) },	// Hypersonic @feature (D-291)
+	{ "ClusterReleaseLandingGap",	INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_clusterReleaseLandingGap) },
 	// Hypersonic @feature (Generals Hypersonic D-147) hit chance against airborne targets without a HitChanceBehavior
 	{ "HitChance",								INI::parsePercentToReal,								nullptr,							offsetof(WeaponTemplate, m_hitChance) },
 	{ nullptr,												nullptr,																		nullptr,							0 }
@@ -401,6 +403,8 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterReleaseDropTime				= 0;	// Hypersonic @feature (D-261)
 	m_clusterReleaseConeSpeed				= 0.0f;	// Hypersonic @feature (D-267)
 	m_clusterReleaseConeInherit			= 0.0f;
+	m_clusterReleaseAlongPath				= FALSE;
+	m_clusterReleaseLandingGap			= 0.75f;
 	m_hitChance											= 1.0f;
 	m_leadProfile.m_launchSpeed			= 0.0f;
 	m_leadProfile.m_maxSpeed				= 0.0f;

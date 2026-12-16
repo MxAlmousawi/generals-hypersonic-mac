@@ -529,6 +529,8 @@ public:
 	UnsignedInt getClusterReleaseDropTime() const { return m_clusterReleaseDropTime; }	///< (D-261) > 0: each released warhead leaves level and falls this many frames
 	Real getClusterReleaseConeSpeed() const { return m_clusterReleaseConeSpeed; }	///< (D-267) > 0: all warheads leave together and fly a cone at about this mean speed (dist/frame)
 	Real getClusterReleaseConeInherit() const { return m_clusterReleaseConeInherit; }	///< (D-267) how much of the carrier's velocity their start keeps (rest: straight at the spot)
+	Bool getClusterReleaseAlongPath() const { return m_clusterReleaseAlongPath; }	///< Hypersonic @feature (D-291) early releases leave along the carrier's own path
+	Real getClusterReleaseLandingGap() const { return m_clusterReleaseLandingGap; }	///< (D-291) time between two landings / between two releases
 	Int getClusterCount() const { return m_clusterCount; }
 	Real getClusterRadius() const { return m_clusterRadius; }
 	const WeaponTemplate* getClusterWeapon() const { return m_clusterWeapon; }
@@ -713,6 +715,8 @@ private:
 	UnsignedInt m_clusterReleaseDropTime;					///< (D-261) > 0: frames each released warhead falls, leaving level (0: timed to the carrier's landing, D-162)
 	Real m_clusterReleaseConeSpeed;								///< (D-267) > 0 (with DropTime): all warheads leave in one frame and fly a cone at about this mean speed (dist/frame)
 	Real m_clusterReleaseConeInherit;							///< (D-267) how much of the carrier's velocity their start keeps
+	Bool m_clusterReleaseAlongPath;							///< Hypersonic @feature (D-291) early releases leave along the carrier's own path
+	Real m_clusterReleaseLandingGap;						///< (D-291) time between two landings / between two releases
 	Real m_hitChance;																///< (D-147) chance that a hit affects an airborne target without its own HitChanceBehavior (1 = always)
 
 	mutable HistoricWeaponDamageList m_historicDamage;

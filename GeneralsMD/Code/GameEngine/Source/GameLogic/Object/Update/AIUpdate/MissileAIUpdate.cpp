@@ -41,6 +41,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/CruiseFlightUpdate.h"	// Hypersonic @feature (D-292)
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -315,6 +316,17 @@ void MissileAIUpdate::projectileLaunchAtObjectOrPosition(
 	m_extraBonusFlags = launcher ? launcher->getWeaponBonusCondition() : 0;
 
 	Weapon::positionProjectileForLaunch(getObject(), launcher, wslot, specificBarrelToUse);
+
+	// Hypersonic @feature drone flight (Generals Hypersonic D-292): a projectile that also has a CruiseFlightUpdate is flown
+	// and detonated by that module (the Shahed Swarm's warhead). This module then stays in PRELAUNCH, which does nothing.
+	CruiseFlightUpdate *flight = CruiseFlightUpdate::findFlight( getObject() );
+	if( flight != nullptr && launcher != nullptr && victimPos != nullptr )
+	{
+		m_originalTargetPos = *victimPos;
+		const PhysicsBehavior *launcherPhysics = launcher->getPhysics();
+		flight->startInAir( victimPos, launcherPhysics ? launcherPhysics->getVelocity() : nullptr );
+		return;
+	}
 
 	projectileFireAtObjectOrPosition( victim, victimPos, detWeap, exhaustSysOverride );
 
@@ -1879,7 +1891,7 @@ void MissileAIUpdate::releaseClusterWarhead()
 	const Coord3D* here = obj->getPosition();
 	const Real dist = sqrtf(sqr(point.x - here->x) + sqr(point.y - here->y));
 	const Real speed = max(0.01f, sub->getWeaponSpeed());
-	const Real gap = max(1.0f, 0.75f * m_releaseInterval);
+	const Real gap = max(1.0f, w->getClusterReleaseLandingGap() * m_releaseInterval);	// 75% unless ClusterReleaseLandingGap (D-291)
 	// owner (D-162): a warhead speeds up as it separates: at least 1.4x the missile's own horizontal speed then
 	Coord3D vel;
 	getBallisticVelocity(&vel);
@@ -1895,6 +1907,13 @@ void MissileAIUpdate::releaseClusterWarhead()
 		frames = (Real)m_releaseImpactFrame - (Real)now - 1.0f;
 	UnsignedInt flightFrames = (UnsignedInt)max((Int)2, (Int)REAL_TO_INT_CEIL(frames));
 	Real startVZ = vel.z;
+	// Hypersonic @feature release along the path (Generals Hypersonic D-291, Khorramshahr, owner: all warheads come down
+	// the same way): a warhead flies faster sideways than the missile, so with only the missile's vertical speed it left
+	// flatter than the missile's path, and each release landed at its own angle. With ClusterReleaseAlongPath it leaves in
+	// the missile's direction. On a plain parabola (BallisticApexShift 0, BallisticDiveBulge 25%) every release then lands at
+	// the missile's own angle. Not for leftovers released on the ground (tossExhaust sets the impact 3 frames ahead).
+	if (w->getClusterReleaseAlongPath() && carrier > 0.01f && m_releaseImpactFrame > now + 3 && flightFrames > 2)
+		startVZ = vel.z / carrier * dist / (Real)(flightFrames - 1);
 
 	// Hypersonic @feature drop time (Generals Hypersonic D-261, Qadr, owner: "splitting and falling", not boosting down):
 	// with ClusterReleaseDropTime each warhead leaves level (start vertical speed 0: the D-062 drop arc, steepest at the

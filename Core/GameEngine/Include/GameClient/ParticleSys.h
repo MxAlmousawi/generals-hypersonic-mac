@@ -562,6 +562,10 @@ protected:
 	// This has to be mutable because of the delayed initialization thing in createSlaveSystem
 	mutable const ParticleSystemTemplate *m_slaveTemplate;		///< if non-null, use this to create a slave system
 
+	// Hypersonic @feature (Generals Hypersonic D-285): the newest particle of a frame starts at the emitter itself, not a
+	// frame's travel behind it. Template only: never saved, drawing only.
+	Bool											m_emitAtParent;
+
 	// template attribute data inherited from ParticleSystemInfo class
 };
 

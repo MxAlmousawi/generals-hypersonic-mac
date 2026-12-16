@@ -94,6 +94,7 @@ public:
 	Real										m_diveAngle;				///< radians below the horizon where the dive starts
 	Real										m_pitchRate;				///< radians per frame (deg/sec in INI)
 	Real										m_turnRate;					///< radians per frame (deg/sec in INI)
+	Real m_steeringLimit;				///< Hypersonic @feature (D-288) the drone never turns faster than this, up, down or sideways, even if it misses (0 = no limit)
 	UnsignedInt							m_diveEaseFrames;	///< Hypersonic @feature smooth dive (D-090): pitch rate ramp in the dive (0: off)
 	Real										m_diveCurveAngle;	///< Hypersonic @feature (D-152) radians at the impact point of the curved dive (0: off)
 	Real										m_diveSpeedFactor;	///< Hypersonic @feature (D-152) dive speed / cruise speed (1: off)
@@ -152,6 +153,9 @@ public:
 
 	/// Launch at a ground point: picks the impact point (Warhead scatter) and starts the launch preparation.
 	Bool launch( const Coord3D *target );
+
+	/// Hypersonic @feature (D-292) starts in mid air toward an exact impact point (no launcher, booster or scatter), carrying on in the direction of 'velocity'.
+	void startInAir( const Coord3D *impact, const Coord3D *velocity );
 
 private:
 
