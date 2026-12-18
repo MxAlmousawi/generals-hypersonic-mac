@@ -38,6 +38,16 @@
 //         launches from MunitionLaunchPower. LaunchGap is the facility-wide minimum time between two launches of
 //         this module. Everything inside is lost with the facility; launchers outside are killed with it.
 //         ComputerRestockReserve lets a computer player buy missiles here while it keeps that much money.
+//         Hypersonic @feature D-296 / D-297: DoorObject / DoorBone / DoorRubbleObject give every site an entrance object
+//         that enemies can destroy (LaunchDoors below; D-297: open arched TEL entrances, silo gates). A destroyed
+//         entrance becomes rubble that rebuilds itself (its own healing) and can be attacked; the site neither loads nor
+//         starts a sortie until the rubble is back at full health, then a fresh entrance replaces it. A TEL already out
+//         fires as ordered and then waits on its pad (PHASE_WAIT_DOOR) until it can drive back in. A silo's entrance is
+//         its closed gate: it is taken away while the gate object stands in for it (sortie) and while a lost gate is
+//         rebuilt, and SiteCoverSubObject is hidden while the entrance object draws the gate.
+//         Hypersonic @feature D-296 option A: no unit picks a door on its own (isLaunchDoor: auto-acquire, guard, hunt,
+//         attack-move, computer-player and script target scans); a unit ordered onto a door it cannot hit from outside
+//         the facility's footprint attacks the facility instead (getLaunchDoorAttackTarget).
 //         D-251: PlayerSalvoGap spaces actual human-player lift-offs across this facility's opted-in modules,
 //         after normal preparation/holds. Orders remain available; computer players keep their existing salvos.
 //
@@ -63,6 +73,68 @@ class Object;
 class Thing;
 class ThingTemplate;
 class WeaponTemplate;
+class Player;
+class Xfer;
+
+//-------------------------------------------------------------------------------------------------
+/** Hypersonic @feature D-296 destroyable launch doors, D-297 entrances and rubble (Generals Hypersonic): every launch
+	* site of a facility (TEL exit, silo) has an entrance object (DoorObject) on the facility's bone <DoorBone><NN> (its
+	* position on the ground, the bone's heading), owned by the facility's player, created once the facility is complete.
+	* A standing entrance, damaged or not, leaves its site open (it heals itself, INI). Destroyed, a rubble object
+	* (DoorRubbleObject, attackable, starting low and healing itself, INI) takes its place and the site is blocked (no
+	* launch, no load). Rubble destroyed is replaced by fresh rubble (the rebuild starts over); rubble at full health is
+	* replaced by a fresh entrance and the site opens again. Nothing stored or loaded is lost. Entrances and rubble leave
+	* silently with the facility (killed, sold or removed). The launch module may take an entrance away for a while (a
+	* silo's gate object stands in for it during a sortie): its damage is kept. */
+//-------------------------------------------------------------------------------------------------
+struct LaunchDoorSettings
+{
+	AsciiString	m_object;				///< DoorObject: the entrance's object template (empty: no entrances)
+	AsciiString	m_rubble;				///< DoorRubbleObject (D-297): the rubble of a destroyed entrance; the site opens again
+															///< when it reaches full health (it must heal itself)
+	AsciiString	m_bone;					///< DoorBone: bone prefix, numbered 01.. like the launch sites
+
+	Bool isUsed() const { return m_object.isNotEmpty() && m_rubble.isNotEmpty() && m_bone.isNotEmpty(); }
+};
+
+class LaunchDoors
+{
+public:
+	void init( Int count );
+	Bool isBlocked( Int index ) const;							///< its entrance is destroyed and the rubble not yet rebuilt
+	Bool hasDoor( Int index ) const;								///< an intact entrance object stands there
+	Bool isDoor( ObjectID id ) const;								///< Hypersonic @feature D-296 option A: one of these entrances or rubble
+	UnsignedInt getCreatedFrame( Int index ) const;	///< when that entrance object was created (drawing only; 0 after a load)
+	/// create, notice destroyed, rubble rebuilt / destroyed; 'wanted' (nullptr: all) says which sites should show their
+	/// entrance now
+	void update( Object *facility, const LaunchDoorSettings &settings, const std::vector<Int> *wanted );
+	void removeAll();																///< entrances and rubble leave silently
+	void onCapture( Player *newOwner );
+	void xfer( Xfer *xfer, XferVersion version );		///< version: the launch module's (4: D-296, 5: D-297)
+
+private:
+	struct Door
+	{
+		ObjectID		m_doorID;				///< the intact entrance object (INVALID_ID: none)
+		ObjectID		m_rubbleID;			///< Hypersonic @feature D-297: the rubble object while blocked
+		Bool				m_blocked;			///< Hypersonic @feature D-297: destroyed, the site waits for its rubble to reach full health
+		Real				m_damage;				///< damage of an entrance taken away for a while, put back on its next one
+		UnsignedInt	m_createdFrame;	///< drawing only, not saved
+		Door() : m_doorID( INVALID_ID ), m_rubbleID( INVALID_ID ), m_blocked( FALSE ), m_damage( 0.0f ), m_createdFrame( 0 ) {}
+	};
+	std::vector<Door>	m_doors;
+};
+
+/** Hypersonic @feature D-296 option A: the Missile Facility whose launch site made this door object (nullptr: obj is no
+	* launch door). Logic only, deterministic. */
+Object *getLaunchDoorFacility( const Object *obj );
+inline Bool isLaunchDoor( const Object *obj ) { return getLaunchDoorFacility( obj ) != nullptr; }
+
+/** Hypersonic @feature D-296 option A: what an attack order on 'victim' really attacks. A launch door stands inside its
+	* facility's footprint: an attacker whose ground weapons cannot reach it from outside the footprint (contact or
+	* suicide weapons, short range) attacks the facility instead. Aircraft and units inside a container keep the door.
+	* Any other victim is returned unchanged. */
+Object *getLaunchDoorAttackTarget( const Object *attacker, Object *victim );
 
 //-------------------------------------------------------------------------------------------------
 class MissileLaunchSiteUpdateModuleData : public UpdateModuleData
@@ -97,6 +169,7 @@ public:
 	UnsignedInt m_playerSalvoGapFrames;	///< D-251: human lift-off gap; 0 keeps legacy behavior
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
 	AsciiString									m_siteCoverSubObject;	///< Hypersonic @feature D-199: facility sub-object prefix (01..) hidden while a silo's gate object is out
+	LaunchDoorSettings					m_doors;							///< Hypersonic @feature D-296 / D-297: one entrance per site
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -139,6 +212,8 @@ public:
 	virtual Int getPendingLaunches( ObjectID *targets, Coord3D *positions, const ThingTemplate **munitions, Int max ) const;	///< Hypersonic @feature D-110
 	virtual void setNextLaunchDelay( UnsignedInt frames ) override { m_nextLaunchDelay = frames; }	///< Hypersonic @feature D-189
 
+	Bool isLaunchDoorOf( ObjectID id ) const { return m_doors.isDoor( id ); }	///< Hypersonic @feature D-296 option A
+
 private:
 
 	enum SiteState
@@ -157,7 +232,8 @@ private:
 		PHASE_LAUNCH,				///< ignition; fires at the end
 		PHASE_RETURN,				///< pad to door / gate closing
 		PHASE_HOLD,					///< Hypersonic @feature D-084: erected, random wait before ignition (appended: saved values stay valid)
-		PHASE_POST_LAUNCH		///< Hypersonic @feature D-084: fired, still erected on the pad before the return
+		PHASE_POST_LAUNCH,	///< Hypersonic @feature D-084: fired, still erected on the pad before the return
+		PHASE_WAIT_DOOR			///< Hypersonic @feature D-296: a TEL waits on its pad while its entrance is rubble
 	};
 
 	struct Site
@@ -204,4 +280,5 @@ private:
 	UnsignedInt m_nextPlayerSalvoFrame;	///< D-251: gap after this module's last human lift-off (saved)
 	std::vector<Int>									m_siteCoverHidden;	///< Hypersonic @feature D-199: cover shown (0) / hidden (1) / not applied yet (-1); drawing only, not saved
 	std::vector<UnsignedInt>					m_siteSortieFrame;	///< Hypersonic @feature D-199: frame each site's gate object was created (drawing only, not saved; 0 after a load)
+	LaunchDoors												m_doors;						///< Hypersonic @feature D-296: one per site
 };

@@ -208,6 +208,7 @@ private:
 	Int													m_durationFrames;
 	Bool												m_instantLoad;
 	Bool												m_hideUI;
+	Bool												m_enemyComputer;		///< Hypersonic @feature D-296: EnemyComputer = Yes makes the enemy a computer player (no scripts)
 	Int													m_speedFps;					///< Speed: render/logic frame limit, 0 = none (as fast as possible)
 	// Hypersonic @feature (D-071 AI battle harness)
 	Bool												m_aiBattle;					///< AIBattle: both sides are skirmish AIs, the local player observes

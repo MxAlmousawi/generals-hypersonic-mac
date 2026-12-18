@@ -41,6 +41,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 #include "GameLogic/Module/CruiseFlightUpdate.h"	// Hypersonic @feature (D-292)
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -2238,6 +2239,8 @@ Object *MissileAIUpdate::findRetarget() const
 			continue;
 		if( other->isAirborneTarget() || other->isContained() )
 			continue;
+		if( isLaunchDoor( other ) )
+			continue;	// Hypersonic @feature D-296 option A
 		return other;
 	}
 	return nullptr;

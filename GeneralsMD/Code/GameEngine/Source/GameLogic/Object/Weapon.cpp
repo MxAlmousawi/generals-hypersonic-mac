@@ -80,6 +80,7 @@
 #include "GameLogic/Module/HitChanceBehavior.h"
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/TerrainLogic.h"
 
@@ -1255,6 +1256,17 @@ Bool WeaponTemplate::shouldProjectileCollideWith(
 			if (pp != nullptr && pp->hasReservedSpace(intendedVictimID))
 				return false;
 		}
+	}
+
+	// Hypersonic @feature D-296: a launch door (an unselectable structure made by its facility) stands inside the
+	// facility's footprint. A shot at the door passes the facility's collision geometry (as a shot at a parked plane
+	// passes its airfield above), else every direct-fire shell at a door would hit the facility instead.
+	if (intendedVictimID != INVALID_ID && thingWeCollidedWith->isKindOf(KINDOF_STRUCTURE))
+	{
+		const Object* victim = TheGameLogic->findObjectByID(intendedVictimID);
+		if (victim != nullptr && victim->getProducerID() == thingWeCollidedWith->getID()
+			&& getLaunchDoorFacility(victim) == thingWeCollidedWith)
+			return false;
 	}
 
 	// if something has a Sneaky Target offset, it is momentarily immune to being hit...

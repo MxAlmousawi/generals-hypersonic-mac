@@ -25,7 +25,9 @@
 #include "PreRTS.h"
 
 #include "GameLogic/Damage.h"
+#include "GameLogic/GameLogic.h"	// Hypersonic @feature D-296
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Object.h"	// Hypersonic @feature D-296
 
 #include "Common/ActionManager.h"
 #include "Common/ThingTemplate.h"
@@ -371,6 +373,19 @@ Bool addDrawableToList( Drawable *draw, void *userData )
       Drawable *containDraw = obj->getContainedBy()->getDrawable();
       if (contain && ! contain->isEnclosingContainerFor( obj ) && containDraw )
         return addDrawableToList( containDraw, userData );
+    }
+    // Hypersonic @feature D-296: a launch door is a part of its facility (an unselectable structure made by it): a click
+    // on one's own door selects the facility. Never for someone else's door (a click there may be an attack order), nor
+    // in a drag box (the facility is not dragged into a selection).
+    else if ( obj && pds->isPointSelection && obj->isKindOf( KINDOF_STRUCTURE ) && obj->getStatusBits().test( OBJECT_STATUS_UNSELECTABLE )
+      && obj->getProducerID() != INVALID_ID && obj->isLocallyControlled() )
+    {
+      Object *facility = TheGameLogic->findObjectByID( obj->getProducerID() );
+      Drawable *facilityDraw = facility ? facility->getDrawable() : nullptr;
+      if ( facility && facilityDraw && facility != obj && facility->isKindOf( KINDOF_STRUCTURE )
+        && facility->isLocallyControlled() && facilityDraw->isSelectable() )
+        return addDrawableToList( facilityDraw, userData );
+      return FALSE;
     }
     else
       return FALSE;

@@ -66,6 +66,7 @@
 #include "GameLogic/Module/HitChanceBehavior.h"
 #include "GameLogic/Module/HordeUpdate.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/ScriptEngine.h"
@@ -3439,6 +3440,9 @@ void AIUpdateInterface::privateAttackObject( Object *victim, Int maxShotsToFire,
 		return;
 	}
 
+	// Hypersonic @feature D-296 option A: a launch door this unit cannot hit from outside its facility: attack the facility
+	victim = getLaunchDoorAttackTarget( getObject(), victim );
+
 	getStateMachine()->clear();
 	getStateMachine()->setGoalObject( victim );
 	setLastCommandSource( cmdSource );
@@ -3456,6 +3460,9 @@ void AIUpdateInterface::privateForceAttackObject( Object *victim, Int maxShotsTo
 	if (!victim) {
 		return;
 	}
+
+	// Hypersonic @feature D-296 option A: a launch door this unit cannot hit from outside its facility: attack the facility
+	victim = getLaunchDoorAttackTarget( getObject(), victim );
 
 	getStateMachine()->clear();
 	getStateMachine()->setGoalObject( victim );
@@ -4670,6 +4677,9 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 			CanAttackResult result = obj->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, teamVictim, CMD_FROM_AI );
 			if( result != ATTACKRESULT_POSSIBLE && result != ATTACKRESULT_POSSIBLE_AFTER_MOVING ) {
 				teamVictim = nullptr; // Can't attack him. jba [8/27/2003]
+			}
+			if( teamVictim && isLaunchDoor( teamVictim ) ) {
+				teamVictim = nullptr; // Hypersonic @feature D-296 option A: never pick a launch door on its own
 			}
 		}
 

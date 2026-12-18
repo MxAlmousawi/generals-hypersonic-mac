@@ -47,6 +47,7 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 
 
 // addObject //////////////////////////////////////////////////////////////////////////////////////
@@ -155,6 +156,8 @@ void Squad::squadFromTeam(const Team* fromTeam, Bool clearSquadFirst)
 
 	for (DLINK_ITERATOR<Object> iter = fromTeam->iterate_TeamMemberList(); !iter.done(); iter.advance()) {
 		Object *obj = iter.cur();
+		if (isLaunchDoor(obj))
+			continue;	// Hypersonic @feature D-296 option A: an attack on a team never picks a launch door
 		m_objectIDs.push_back(obj->getID());
 	}
 }

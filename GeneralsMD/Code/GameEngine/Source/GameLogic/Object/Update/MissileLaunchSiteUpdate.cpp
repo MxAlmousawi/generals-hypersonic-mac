@@ -32,7 +32,9 @@
 #include "GameClient/Drawable.h"
 #include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/AIPathfind.h"	// Hypersonic @feature D-296 option A: PATHFIND_CELL_SIZE_F
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"	// Hypersonic @feature D-296
 #include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
 #include "GameLogic/Module/MissileLaunchSiteUpdate.h"
@@ -46,6 +48,316 @@
 static const UnsignedInt RESTOCK_CHECK_FRAMES = LOGICFRAMES_PER_SECOND * 2;
 // the erecting TEL's turret aims at a point this far ahead of it (inside the minimum range, so it never fires by itself)
 static const Real ERECT_AIM_DISTANCE = 30.0f;
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature D-296 destroyable launch doors, D-297 entrances and rubble (see MissileLaunchSiteUpdate.h)
+//-------------------------------------------------------------------------------------------------
+static Object *createDoorPiece( Object *facility, const AsciiString &templateName, const AsciiString &bone, Int index )
+{
+	if( templateName.isEmpty() || bone.isEmpty() )
+		return nullptr;
+	const ThingTemplate *tmpl = TheThingFactory->findTemplate( templateName );
+	Player *player = facility->getControllingPlayer();
+	if( tmpl == nullptr || player == nullptr )
+		return nullptr;
+
+	// on the ground at the bone, turned like it (the way the silo gate objects are placed)
+	AsciiString name;
+	name.format( "%s%02d", bone.str(), index + 1 );
+	Coord3D pos;
+	Matrix3D mtx;
+	if( !facility->getSingleLogicalBonePosition( name.str(), &pos, &mtx ) )
+		return nullptr;	// the drawable may not have its model yet: try again next time
+	pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+
+	Object *piece = TheThingFactory->newObject( tmpl, player->getDefaultTeam() );
+	if( piece == nullptr )
+		return nullptr;
+	piece->setProducer( facility );
+	// part of the facility: its owner never selects it (the selection goes to the facility, SelectionInfo.cpp)
+	piece->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNSELECTABLE ) );
+	piece->setOrientation( mtx.Get_Z_Rotation() );
+	piece->setPosition( &pos );
+	return piece;
+}
+
+//-------------------------------------------------------------------------------------------------
+static void removeDoorPiece( ObjectID id )
+{
+	Object *piece = id != INVALID_ID ? TheGameLogic->findObjectByID( id ) : nullptr;
+	if( piece != nullptr && !piece->isDestroyed() )
+		TheGameLogic->destroyObject( piece );
+}
+
+//-------------------------------------------------------------------------------------------------
+void LaunchDoors::init( Int count )
+{
+	m_doors.assign( count > 0 ? count : 0, Door() );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool LaunchDoors::isBlocked( Int index ) const
+{
+	if( index < 0 || index >= (Int)m_doors.size() )
+		return FALSE;
+	const Door &door = m_doors[index];
+	if( door.m_blocked )
+		return TRUE;
+	if( door.m_doorID == INVALID_ID )
+		return FALSE;
+	const Object *obj = TheGameLogic->findObjectByID( door.m_doorID );
+	return obj == nullptr || obj->isEffectivelyDead();	// destroyed since the last update
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool LaunchDoors::hasDoor( Int index ) const
+{
+	if( index < 0 || index >= (Int)m_doors.size() || m_doors[index].m_doorID == INVALID_ID )
+		return FALSE;
+	const Object *obj = TheGameLogic->findObjectByID( m_doors[index].m_doorID );
+	return obj != nullptr && !obj->isEffectivelyDead();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool LaunchDoors::isDoor( ObjectID id ) const
+{
+	if( id == INVALID_ID )
+		return FALSE;
+	for( std::vector<Door>::const_iterator it = m_doors.begin(); it != m_doors.end(); ++it )
+	{
+		if( it->m_doorID == id || it->m_rubbleID == id )	// Hypersonic @feature D-297: the rubble too (option A, Weapon.cpp, selection)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+UnsignedInt LaunchDoors::getCreatedFrame( Int index ) const
+{
+	return index >= 0 && index < (Int)m_doors.size() ? m_doors[index].m_createdFrame : 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+void LaunchDoors::update( Object *facility, const LaunchDoorSettings &settings, const std::vector<Int> *wanted )
+{
+	if( !settings.isUsed() || facility == nullptr )
+		return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	for( Int i = 0; i < (Int)m_doors.size(); ++i )
+	{
+		Door &door = m_doors[i];
+		const Bool want = wanted == nullptr || i >= (Int)wanted->size() || (*wanted)[i] != 0;
+
+		// Hypersonic @feature D-297 blocked: the rubble rebuilds itself (its own healing). At full health it goes and a fresh entrance
+		// comes (below); destroyed (or missing), fresh rubble starts the rebuild over.
+		if( door.m_blocked )
+		{
+			Object *rubble = door.m_rubbleID != INVALID_ID ? TheGameLogic->findObjectByID( door.m_rubbleID ) : nullptr;
+			if( rubble == nullptr || rubble->isEffectivelyDead() )
+			{
+				const Bool wasDestroyed = door.m_rubbleID != INVALID_ID;
+				rubble = createDoorPiece( facility, settings.m_rubble, settings.m_bone, i );
+				door.m_rubbleID = rubble != nullptr ? rubble->getID() : INVALID_ID;	// none (no model yet): next time
+				if( wasDestroyed && rubble != nullptr && TheHypersonicScenario != nullptr )
+					TheHypersonicScenario->noteAI( "DOOR rubble destroyed, rebuild starts over facility=%u door=%s%02d",
+						(UnsignedInt)facility->getID(), settings.m_bone.str(), i + 1 );
+				continue;
+			}
+			const BodyModuleInterface *body = rubble->getBodyModule();
+			if( body == nullptr || body->getHealth() < body->getMaxHealth() )
+				continue;
+			TheGameLogic->destroyObject( rubble );
+			door.m_rubbleID = INVALID_ID;
+			door.m_blocked = FALSE;
+			door.m_damage = 0.0f;
+			if( TheHypersonicScenario != nullptr )
+				TheHypersonicScenario->noteAI( "DOOR reopened facility=%u door=%s%02d", (UnsignedInt)facility->getID(),
+					settings.m_bone.str(), i + 1 );
+		}
+
+		if( door.m_doorID != INVALID_ID )
+		{
+			Object *obj = TheGameLogic->findObjectByID( door.m_doorID );
+			if( obj == nullptr || obj->isEffectivelyDead() )
+			{
+				// destroyed (its own death FX played): the site is blocked, the rubble takes its place
+				door.m_doorID = INVALID_ID;
+				door.m_damage = 0.0f;
+				door.m_blocked = TRUE;
+				Object *rubble = createDoorPiece( facility, settings.m_rubble, settings.m_bone, i );
+				door.m_rubbleID = rubble != nullptr ? rubble->getID() : INVALID_ID;
+				if( TheHypersonicScenario != nullptr )
+					TheHypersonicScenario->noteAI( "DOOR destroyed facility=%u door=%s%02d", (UnsignedInt)facility->getID(),
+						settings.m_bone.str(), i + 1 );
+				continue;
+			}
+			if( !want )
+			{
+				// taken away for a while (a silo's gate object stands in for it): keep its damage for the next one
+				const BodyModuleInterface *body = obj->getBodyModule();
+				door.m_damage = body != nullptr ? body->getMaxHealth() - body->getHealth() : 0.0f;
+				TheGameLogic->destroyObject( obj );
+				door.m_doorID = INVALID_ID;
+			}
+			continue;
+		}
+
+		if( !want )
+			continue;
+		Object *obj = createDoorPiece( facility, settings.m_object, settings.m_bone, i );
+		if( obj == nullptr )
+			continue;
+		door.m_doorID = obj->getID();
+		door.m_createdFrame = now;
+		BodyModuleInterface *body = obj->getBodyModule();
+		if( body != nullptr && door.m_damage > 0.0f && door.m_damage < body->getHealth() )
+			body->internalChangeHealth( -door.m_damage );
+		door.m_damage = 0.0f;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void LaunchDoors::removeAll()
+{
+	for( std::vector<Door>::iterator it = m_doors.begin(); it != m_doors.end(); ++it )
+	{
+		removeDoorPiece( it->m_doorID );
+		removeDoorPiece( it->m_rubbleID );
+		*it = Door();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void LaunchDoors::onCapture( Player *newOwner )
+{
+	if( newOwner == nullptr )
+		return;
+	for( std::vector<Door>::iterator it = m_doors.begin(); it != m_doors.end(); ++it )
+	{
+		ObjectID ids[2] = { it->m_doorID, it->m_rubbleID };
+		for( Int k = 0; k < 2; ++k )
+		{
+			Object *piece = ids[k] != INVALID_ID ? TheGameLogic->findObjectByID( ids[k] ) : nullptr;
+			if( piece != nullptr && !piece->isEffectivelyDead() )
+				piece->setTeam( newOwner->getDefaultTeam() );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void LaunchDoors::xfer( Xfer *xfer, XferVersion version )
+{
+	// the count comes from INI; a save with a different count keeps what fits
+	UnsignedShort count = (UnsignedShort)m_doors.size();
+	xfer->xferUnsignedShort( &count );
+	for( UnsignedShort j = 0; j < count; ++j )
+	{
+		Door loaded;
+		Door &door = j < m_doors.size() ? m_doors[j] : loaded;
+		xfer->xferObjectID( &door.m_doorID );
+		xfer->xferObjectID( &door.m_rubbleID );
+		if( version >= 5 )
+			xfer->xferBool( &door.m_blocked );	// Hypersonic @feature D-297
+		else
+		{
+			// D-296 (version 4, DEV builds only): a repair frame; not 0 = blocked. Its debris object is the rubble now:
+			// if it cannot heal, the next update sees it dead or missing and puts fresh rubble there.
+			UnsignedInt repairFrame = 0;
+			xfer->xferUnsignedInt( &repairFrame );
+			door.m_blocked = repairFrame != 0;
+		}
+		xfer->xferReal( &door.m_damage );
+		if( xfer->getXferMode() == XFER_LOAD )
+			door.m_createdFrame = 0;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature D-296 option A: a launch door (D-297: an entrance or its rubble) is an unselectable structure
+// whose producer is a facility with a MissileLaunchSiteUpdate that made it. Cheap tests first: most objects fail at the kind / status / producer test.
+//-------------------------------------------------------------------------------------------------
+Object *getLaunchDoorFacility( const Object *obj )
+{
+	if( obj == nullptr || obj->getProducerID() == INVALID_ID || !obj->isKindOf( KINDOF_STRUCTURE )
+		|| !obj->testStatus( OBJECT_STATUS_UNSELECTABLE ) )
+		return nullptr;
+	Object *facility = TheGameLogic->findObjectByID( obj->getProducerID() );
+	if( facility == nullptr || facility == obj )
+		return nullptr;
+	static const NameKeyType key = NAMEKEY( "MissileLaunchSiteUpdate" );
+	for( BehaviorModule **m = facility->getBehaviorModules(); *m; ++m )
+	{
+		if( (*m)->getModuleNameKey() == key && ((const MissileLaunchSiteUpdate *)*m)->isLaunchDoorOf( obj->getID() ) )
+			return facility;
+	}
+	return nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+// How far inside the facility's footprint (2D) a point lies: 0 on or outside the edge.
+//-------------------------------------------------------------------------------------------------
+static Real getDepthInsideFootprint( const Object *facility, const Coord3D *pos )
+{
+	const GeometryInfo &geom = facility->getGeometryInfo();
+	const Coord3D *centre = facility->getPosition();
+	const Real dx = pos->x - centre->x;
+	const Real dy = pos->y - centre->y;
+	Real depth;
+	if( geom.getGeomType() == GEOMETRY_BOX )
+	{
+		const Real angle = facility->getOrientation();
+		const Real c = Cos( angle );
+		const Real s = Sin( angle );
+		const Real alongX = (Real)fabs( dx * c + dy * s );
+		const Real alongY = (Real)fabs( dy * c - dx * s );
+		const Real inX = geom.getMajorRadius() - alongX;
+		const Real inY = geom.getMinorRadius() - alongY;
+		depth = inX < inY ? inX : inY;
+	}
+	else
+	{
+		depth = geom.getMajorRadius() - sqrtf( dx * dx + dy * dy );
+	}
+	return depth > 0.0f ? depth : 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature D-296 option A: an attacker on the ground stands outside the footprint, its centre at least about
+// a pathfinding cell beyond the edge, and a weapon's range counts to the door's bounding circle (ATTACK_RANGE_CALC_TYPE,
+// Weapon.cpp). Contact weapons must touch a structure, so they never reach a door. Only ground weapons count.
+//-------------------------------------------------------------------------------------------------
+Object *getLaunchDoorAttackTarget( const Object *attacker, Object *victim )
+{
+	Object *facility = getLaunchDoorFacility( victim );
+	if( facility == nullptr || attacker == nullptr || facility->isEffectivelyDead() )
+		return victim;
+	if( attacker->isKindOf( KINDOF_AIRCRAFT ) || attacker->isContained() )
+		return victim;	// flies over the facility, or fires from where it is
+
+	Real reach = 0.0f;
+	Bool inRangeNow = FALSE;
+	for( Int i = 0; i < WEAPONSLOT_COUNT; ++i )
+	{
+		const Weapon *weapon = attacker->getWeaponInWeaponSlot( (WeaponSlotType)i );
+		if( weapon == nullptr || weapon->isContactWeapon() || ( weapon->getAntiMask() & WEAPON_ANTI_GROUND ) == 0 )
+			continue;
+		if( weapon->isWithinAttackRange( attacker, victim ) )
+			inRangeNow = TRUE;	// review fix: already able to fire at the door from where it stands
+		const Real range = weapon->getAttackRange( attacker );
+		if( range > reach )
+			reach = range;
+	}
+	// review fix: range counts between both bounding circles (PartitionManager distance shrink), so the attacker's own
+	// radius is subtracted too
+	const Real need = getDepthInsideFootprint( facility, victim->getPosition() ) + PATHFIND_CELL_SIZE_F
+		- victim->getGeometryInfo().getBoundingCircleRadius() - attacker->getGeometryInfo().getBoundingCircleRadius();
+	const Bool reachable = inRangeNow || ( reach > 0.0f && reach >= need );
+	if( TheHypersonicScenario != nullptr )
+		TheHypersonicScenario->noteAI( "DOOR attack order attacker=%u (%s) door=%u reach=%.1f need=%.1f -> %s",
+			(UnsignedInt)attacker->getID(), attacker->getTemplate()->getName().str(), (UnsignedInt)victim->getID(),
+			reach, need, reachable ? "door" : "facility" );
+	return reachable ? victim : facility;
+}
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -112,6 +424,10 @@ void MissileLaunchSiteUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "TargetRevealObject",			INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealName ) },				// Hypersonic @feature D-143
 		{ "TargetRevealLinger",			INI::parseDurationUnsignedInt,	nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_targetRevealLingerFrames ) },	// Hypersonic @feature D-143
 		{ "SiteCoverSubObject",			INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_siteCoverSubObject ) },			// Hypersonic @feature D-199
+		// Hypersonic @feature D-296 destroyable launch doors, D-297 entrances and rubble, one per site
+		{ "DoorObject",							INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_doors ) + offsetof( LaunchDoorSettings, m_object ) },
+		{ "DoorRubbleObject",				INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_doors ) + offsetof( LaunchDoorSettings, m_rubble ) },
+		{ "DoorBone",								INI::parseAsciiString,					nullptr, offsetof( MissileLaunchSiteUpdateModuleData, m_doors ) + offsetof( LaunchDoorSettings, m_bone ) },
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -152,6 +468,7 @@ MissileLaunchSiteUpdate::MissileLaunchSiteUpdate( Thing *thing, const ModuleData
 		m_sites.push_back( empty );
 	m_siteCoverHidden.assign( m_sites.size(), -1 );	// Hypersonic @feature D-199
 	m_siteSortieFrame.assign( m_sites.size(), 0 );
+	m_doors.init( data->m_doors.isUsed() ? (Int)m_sites.size() : 0 );	// Hypersonic @feature D-296
 
 	m_nextLaunchFrame = 0;
 	m_nextPlayerSalvoFrame = 0;
@@ -233,12 +550,14 @@ void MissileLaunchSiteUpdate::addMunition( const ThingTemplate *munition )
 //-------------------------------------------------------------------------------------------------
 // Loaded sites wait inside, so every loaded site is ready (readyOnly makes no difference here).
 //-------------------------------------------------------------------------------------------------
-Int MissileLaunchSiteUpdate::getLoadedCount( const ThingTemplate *munition, Bool /*readyOnly*/ ) const
+Int MissileLaunchSiteUpdate::getLoadedCount( const ThingTemplate *munition, Bool readyOnly ) const
 {
 	Int count = 0;
 	for( std::vector<Site>::const_iterator it = m_sites.begin(); it != m_sites.end(); ++it )
 	{
 		if( it->m_state != SITE_LOADED || it->m_munition == nullptr )
+			continue;
+		if( readyOnly && m_doors.isBlocked( (Int)( it - m_sites.begin() ) ) )	// Hypersonic @feature D-296: its door is destroyed
 			continue;
 		if( munition != nullptr && !munition->isEquivalentTo( it->m_munition ) )
 			continue;
@@ -376,7 +695,7 @@ Bool MissileLaunchSiteUpdate::canLaunchAt( const ThingTemplate *munition, const 
 	{
 		const Site &site = m_sites[s];
 		if( site.m_state == SITE_LOADED && site.m_munition != nullptr && munition->isEquivalentTo( site.m_munition )
-			&& isSiteInRange( s, index, pos ) )
+			&& !m_doors.isBlocked( s ) && isSiteInRange( s, index, pos ) )	// Hypersonic @feature D-296
 			return TRUE;
 	}
 	return FALSE;
@@ -405,7 +724,7 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 	{
 		const Site &site = m_sites[s];
 		if( site.m_state != SITE_LOADED || site.m_munition == nullptr || !munition->isEquivalentTo( site.m_munition )
-			|| !isSiteInRange( s, index, pos ) )
+			|| m_doors.isBlocked( s ) || !isSiteInRange( s, index, pos ) )	// Hypersonic @feature D-296: not behind a destroyed door
 			continue;
 		Coord3D padPos;
 		getSitePositions( s, nullptr, &padPos, nullptr );
@@ -443,6 +762,9 @@ Bool MissileLaunchSiteUpdate::launchMunition( const ThingTemplate *munition, Obj
 		m_siteSortieFrame.assign( m_sites.size(), 0 );
 	m_siteSortieFrame[best] = TheGameLogic->getFrame();
 	updateGateLook( site, launcher );
+	if( TheHypersonicScenario != nullptr )	// Hypersonic @feature D-296: which site went (door tests)
+		TheHypersonicScenario->noteAI( "MISSILE SORTIE facility=%u site=%s%02d type=%s", (UnsignedInt)facility->getID(),
+			getMissileLaunchSiteUpdateModuleData()->m_exitBone.str(), best + 1, munition->getName().str() );
 
 	m_nextLaunchFrame = TheGameLogic->getFrame() + getMissileLaunchSiteUpdateModuleData()->m_launchGapFrames;
 	setWakeFrame( facility, UPDATE_SLEEP_NONE );
@@ -486,6 +808,7 @@ void MissileLaunchSiteUpdate::startPhase( Site &site, Int phase )
 			break;
 		}
 		case PHASE_POST_LAUNCH:	site.m_framesLeft = data->m_postLaunchFrames; break;	// Hypersonic @feature D-084
+		case PHASE_WAIT_DOOR:		site.m_framesLeft = 0; break;	// Hypersonic @feature D-296: until its entrance is back (D-297)
 		default:						site.m_framesLeft = data->m_returnFrames; break;
 	}
 }
@@ -541,9 +864,10 @@ void MissileLaunchSiteUpdate::fireMissile( Site &site, Object *launcher )
 			&& getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames > 0 )
 			m_nextPlayerSalvoFrame = TheGameLogic->getFrame() + getMissileLaunchSiteUpdateModuleData()->m_playerSalvoGapFrames;
 		if( TheHypersonicScenario != nullptr )
-			TheHypersonicScenario->noteAI( "MISSILE LIFTOFF facility=%u launcher=%u missile=%u type=%s",
+			TheHypersonicScenario->noteAI( "MISSILE LIFTOFF facility=%u launcher=%u missile=%u type=%s site=%s%02d",
 				(UnsignedInt)getObject()->getID(), (UnsignedInt)launcher->getID(), (UnsignedInt)projectile,
-				site.m_munition->getName().str() );
+				site.m_munition->getName().str(), getMissileLaunchSiteUpdateModuleData()->m_exitBone.str(),
+				(Int)( &site - &m_sites[0] ) + 1 );	// Hypersonic @feature D-296: the site
 		site.m_munition = nullptr;	// it is on its way
 		handTargetReveal( site, projectile, &aim );	// Hypersonic @feature D-143, D-213
 	}
@@ -732,7 +1056,11 @@ void MissileLaunchSiteUpdate::updateSiteCovers()
 	for( Int s = 0; s < (Int)m_sites.size(); ++s )
 	{
 		const Bool out = m_sites[s].m_state == SITE_SORTIE && now >= m_siteSortieFrame[s] + 2;
-		const Int hidden = ( out || m_sites[s].m_state == SITE_REGENERATING ) ? 1 : 0;
+		Int hidden = ( out || m_sites[s].m_state == SITE_REGENERATING ) ? 1 : 0;
+		// Hypersonic @feature D-296: the door object is the closed gate: hidden while it draws (a frame after it is
+		// created, as above) and while it is destroyed (the shaft open under the debris)
+		if( data->m_doors.isUsed() && ( m_doors.isBlocked( s ) || ( m_doors.hasDoor( s ) && now >= m_doors.getCreatedFrame( s ) + 2 ) ) )
+			hidden = 1;
 		if( m_siteCoverHidden[s] == hidden )
 			continue;
 		m_siteCoverHidden[s] = hidden;
@@ -856,9 +1184,19 @@ void MissileLaunchSiteUpdate::updateSortie( Int index )
 				ai->recenterTurret( TURRET_MAIN );
 				ai->friend_notifyStateMachineChanged();	// wake the (sleepy) AI so the turret moves now
 			}
+			// Hypersonic @feature D-296: a TEL whose entrance was destroyed waits on its pad until the rubble is rebuilt (D-297)
+			if( data->m_padBone.isNotEmpty() && m_doors.isBlocked( index ) )
+			{
+				startPhase( site, PHASE_WAIT_DOOR );
+				break;
+			}
 			startPhase( site, PHASE_RETURN );
 			break;
 		}
+		case PHASE_WAIT_DOOR:	// Hypersonic @feature D-296
+			if( !m_doors.isBlocked( index ) )
+				startPhase( site, PHASE_RETURN );
+			break;
 		default:
 		{
 			// back inside: the launcher goes out of play; a missile it could not fire stays loaded
@@ -998,6 +1336,7 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 	if( obj->testStatus( OBJECT_STATUS_SOLD ) )
 	{
 		killOutsideLaunchers( TRUE );
+		m_doors.removeAll();	// Hypersonic @feature D-296
 		updateSiteCovers();	// Hypersonic @feature (D-199) the gate it killed: close the shaft again while it is sold
 		return UPDATE_SLEEP_FOREVER;
 	}
@@ -1011,7 +1350,7 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 		switch( site.m_state )
 		{
 			case SITE_EMPTY:
-				if( !m_magazine.empty() )
+				if( !m_magazine.empty() && !m_doors.isBlocked( s ) )	// Hypersonic @feature D-296: not behind a destroyed door
 				{
 					// reload from the magazine, oldest purchase first
 					site.m_munition = m_magazine.front();
@@ -1024,7 +1363,7 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 				}
 				break;
 			case SITE_LOADING:
-				if( site.m_framesLeft > 0 )
+				if( site.m_framesLeft > 0 && !m_doors.isBlocked( s ) )	// Hypersonic @feature D-296: paused behind a destroyed door
 					--site.m_framesLeft;
 				if( site.m_framesLeft == 0 )
 					site.m_state = SITE_LOADED;
@@ -1045,10 +1384,31 @@ UpdateSleepTime MissileLaunchSiteUpdate::update()
 				break;
 		}
 	}
+
+	// Hypersonic @feature D-296: the sites' doors. A silo's door (no pad) is its closed gate: none while the gate object
+	// is out (from the frame it draws, as the cover below) or a lost gate is rebuilt
+	if( data->m_doors.isUsed() )
+	{
+		std::vector<Int> wanted( m_sites.size(), 1 );
+		if( data->m_padBone.isEmpty() )
+		{
+			if( m_siteSortieFrame.size() != m_sites.size() )
+				m_siteSortieFrame.assign( m_sites.size(), 0 );
+			const UnsignedInt now = TheGameLogic->getFrame();
+			for( Int w = 0; w < (Int)m_sites.size(); ++w )
+				if( m_sites[w].m_state == SITE_REGENERATING || ( m_sites[w].m_state == SITE_SORTIE && now >= m_siteSortieFrame[w] + 2 ) )
+					wanted[w] = 0;
+		}
+		m_doors.update( obj, data->m_doors, &wanted );
+	}
 	updateSiteCovers();	// Hypersonic @feature (D-199)
 
 	if( busy || !m_magazine.empty() )
 		return UPDATE_SLEEP_NONE;
+
+	// Hypersonic @feature D-296: doors are watched all the time
+	if( data->m_doors.isUsed() )
+		return UPDATE_SLEEP( 3 );
 
 	// a computer owner keeps checking its stock
 	const Player *player = obj->getControllingPlayer();
@@ -1099,12 +1459,14 @@ void MissileLaunchSiteUpdate::killOutsideLaunchers( Bool silently )
 void MissileLaunchSiteUpdate::onDie( const DamageInfo * /*damageInfo*/ )
 {
 	killOutsideLaunchers( FALSE );
+	m_doors.removeAll();	// Hypersonic @feature D-296: silently, the facility's own death FX cover them
 }
 
 //-------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdate::onDelete()
 {
 	killOutsideLaunchers( TRUE );
+	m_doors.removeAll();	// Hypersonic @feature D-296
 
 	// extend base class
 	UpdateModule::onDelete();
@@ -1129,6 +1491,7 @@ void MissileLaunchSiteUpdate::onCapture( Player *oldOwner, Player *newOwner )
 			it->m_revealID = createTargetReveal( &it->m_targetPos, it->m_munition );
 		}
 	}
+	m_doors.onCapture( newOwner );	// Hypersonic @feature D-296
 	setWakeFrame( getObject(), UPDATE_SLEEP_NONE );
 }
 
@@ -1191,6 +1554,13 @@ void MissileLaunchSiteUpdate::xferState( Xfer *xfer, XferVersion version )
 		xfer->xferUnsignedInt( &m_nextPlayerSalvoFrame );
 	else if( xfer->getXferMode() == XFER_LOAD )
 		m_nextPlayerSalvoFrame = 0;
+
+	// Hypersonic @feature D-296: the sites' doors (none in older saves: they are created on the next update);
+	// Hypersonic @feature D-297 (version 5): blocked flag instead of a repair frame
+	if( version >= 4 )
+		m_doors.xfer( xfer, version );
+	else if( xfer->getXferMode() == XFER_LOAD )
+		friend_setNextCallFrame( 0 );	// an older save may sleep forever: run next frame (GameLogic::loadPostProcess sets 0 to now) to create the doors
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1203,7 +1573,7 @@ void MissileLaunchSiteUpdate::crc( Xfer *xfer )
 	UpdateModule::crc( xfer );
 
 	// magazine, sites and timers
-	xferState( xfer, 3 );
+	xferState( xfer, 5 );
 
 }
 
@@ -1212,13 +1582,15 @@ void MissileLaunchSiteUpdate::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: Hypersonic @feature D-213 the sites' target reveal
-	* 3: Hypersonic @feature D-251 human-player lift-off gap */
+	* 3: Hypersonic @feature D-251 human-player lift-off gap
+	* 4: Hypersonic @feature D-296 the sites' doors
+	* 5: Hypersonic @feature D-297 entrances and rubble: a blocked flag instead of the repair frame */
 // ------------------------------------------------------------------------------------------------
 void MissileLaunchSiteUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 

@@ -46,6 +46,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
 #include "GameLogic/Module/CommandButtonHuntUpdate.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
@@ -312,6 +313,8 @@ Object* CommandButtonHuntUpdate::scanClosestTarget()
 	{
 		for( Object *other = iter->first(); other; other = iter->next() )
 		{
+			if (isLaunchDoor(other))
+				continue;	// Hypersonic @feature D-296 option A
 			if (other->isDisabled() && isBlackLotusVehicleHack) {
 				// The hack disables the vehicle, so we don't want to do it again.
 				continue;

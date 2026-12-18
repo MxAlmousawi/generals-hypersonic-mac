@@ -27,6 +27,8 @@
 //           IranColor / EnemyColor = <index>    multiplayer colours, defaults 0 (Gold) / 1 (Red); two-side skirmish only
 //           Duration = <seconds>              game time, then the game quits
 //           Seed = <n>, InstantLoad = Yes|No, HideUI = Yes|No
+//           EnemyComputer = Yes|No            Hypersonic @feature D-296: the enemy is a computer player (its units
+//                                             auto-acquire like a computer's), still without scripts (default No)
 //           Speed = max|<fps>                 render (= logic) frame rate; default max: as fast as the PC renders
 //           Money / Science / Upgrade / Object / Magazine = <args>   setup, run at game start (see runCommand)
 //           At = <seconds> <command> <args>    a command at that game time
@@ -232,6 +234,7 @@ HypersonicScenario::HypersonicScenario() :
 	m_durationFrames( 30 * LOGICFRAMES_PER_SECOND ),
 	m_instantLoad( FALSE ),
 	m_hideUI( TRUE ),
+	m_enemyComputer( FALSE ),
 	m_speedFps( 0 ),
 	m_aiBattle( FALSE ),
 	m_iranSlotState( SLOT_BRUTAL_AI ),
@@ -432,6 +435,8 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		m_instantLoad = isYes( tokens[1] );
 	else if( is( key, "HideUI" ) && count > 1 )
 		m_hideUI = isYes( tokens[1] );
+	else if( is( key, "EnemyComputer" ) && count > 1 )	// Hypersonic @feature D-296
+		m_enemyComputer = isYes( tokens[1] );
 	else if( is( key, "Speed" ) && count > 1 )
 		m_speedFps = is( tokens[1], "max" ) ? 0 : atoi( tokens[1].str() );
 	// Hypersonic @feature (D-071 AI battle harness)
@@ -1000,8 +1005,14 @@ void HypersonicScenario::onGameStarted()
 			runCommand( m_commands[m_nextCommand++] );
 		return;
 	}
-	if( m_enemy )
+	if( m_enemy && !m_enemyComputer )
 		m_enemy->setPlayerType( PLAYER_HUMAN, FALSE );	// no AI: it only does what the scenario says
+	if( m_enemy && m_enemyComputer )	// Hypersonic @feature D-296: a computer player's targeting, but no scripts (below)
+	{
+		if( m_enemy->getPlayerType() != PLAYER_COMPUTER )
+			m_enemy->setPlayerType( PLAYER_COMPUTER, FALSE );	// an AIPlayer without scripts or build list
+		event( "enemy is a computer player: %s", m_enemy->getPlayerType() == PLAYER_COMPUTER ? "yes" : "NO" );
+	}
 
 	for( Int side = 0; side < TheSidesList->getNumSides(); ++side )
 	{
