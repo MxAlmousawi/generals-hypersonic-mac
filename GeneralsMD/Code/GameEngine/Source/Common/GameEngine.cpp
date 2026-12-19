@@ -686,6 +686,12 @@ void GameEngine::init()
 		TheSubsystemList->postProcessLoadAll();
 
 		TheFramePacer->setFramesPerSecondLimit(TheGlobalData->m_framesPerSecondLimit);
+		// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): its own value in the pacer,
+		// never m_framesPerSecondLimit (LAN pacing, skirmish/replay setup read that)
+		{
+			OptionPreferences optionPref;
+			TheFramePacer->setRenderFrameRate(optionPref.getFrameRate());
+		}
 
 		TheAudio->setOn(TheGlobalData->m_audioOn && TheGlobalData->m_musicOn, AudioAffect_Music);
 		TheAudio->setOn(TheGlobalData->m_audioOn && TheGlobalData->m_soundsOn, AudioAffect_Sound);

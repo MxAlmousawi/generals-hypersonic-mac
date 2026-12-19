@@ -188,6 +188,12 @@ public:
 	void applyForce( const Coord3D *force );		///< add the given acceleration
 
 	const Coord3D *getPosition() { return &m_pos; }
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2): where to draw the particle. A particle
+	// emitted in the latest logic step from a unit that is drawn between its last two logic positions would be ahead
+	// of the drawn model; the part of that step not drawn yet waits at the drawn emitter (the nozzle), so a trail and a
+	// glow stay on the model. Older particles and everything at 30 / 30 are drawn where they are. Client only.
+	void setDrawLead( DrawableID emitter, Real lead );
+	const Coord3D *getDrawPosition( Coord3D &tmp ) const;
 	Real getSize() { return m_size; }
 	Real getAngle() { return m_angleZ; }
 	Real getAlpha() { return m_alpha; }
@@ -245,6 +251,9 @@ protected:
 
 
 	Bool							m_isCulled;														///< status of particle relative to screen bounds
+	DrawableID				m_drawLeadEmitter;											///< D-309: the drawable it was emitted from (or none)
+	UnsignedInt				m_drawLeadFrame;												///< D-309: logic frame it was emitted in
+	Real							m_drawLead;															///< D-309: where on that frame's emitter step (0 previous, 1 now)
 public:
 	Bool							m_inSystemList;
 	Bool							m_inOverallList;
@@ -770,6 +779,8 @@ protected:
 	Bool							m_isFirstPos;													///< true if this system hasn't been drawn before.
 	Bool							m_isSaveable;													///< true if this system should be saved/loaded
 	Bool							m_skipParentXfrm;											///< true if this system is already in world space.
+	Real							m_lastEmitLead;												///< D-309: the last generated particle's place on the emitter step
+	DrawableID getDrawLeadEmitter() const;							///< D-309: the drawable a particle emitted now leaves from (or none)
 
 
 	// the actual particle system data is inherited from ParticleSystemInfo

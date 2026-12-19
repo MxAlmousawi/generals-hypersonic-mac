@@ -1369,8 +1369,10 @@ UnicodeString GameTextManager::fetchOrSubstituteFormatVA( const Char *label, con
 	UnicodeString str = fetch(label, &exists);
 	if (exists)
 	{
+		// Hypersonic @bugfix (Generals Hypersonic D-309): format the fetched text; the empty strFormat was formatted
+		// instead, so every FETCH_OR_SUBSTITUTE_FORMAT of an existing label came out empty
 		UnicodeString strFormat;
-		strFormat.format_va(strFormat.str(), args);
+		strFormat.format_va(str.str(), args);
 		str = strFormat;
 	}
 	else

@@ -68,5 +68,8 @@ protected:
 	RGBColor m_color;							///< color of tracer
 	Real m_speedInDistPerFrame;		///< speed of tracer (in dist/frame)
 	Real m_opacity;								///< opacity of the tracer
+	UnsignedInt m_fadeFrame;			///< Hypersonic (D-309 step 2): logic frame of the fade below
+	Real m_fadeFrameOpacity;			///< Hypersonic (D-309 step 2): opacity at the start of that logic frame
+	Real m_fadeFrameAge;					///< Hypersonic (D-309 step 2): logic time drawn in that frame
 
 };

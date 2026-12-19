@@ -37,6 +37,7 @@
 #include <windows.h>
 
 #include "Common/crc.h"
+#include "Common/FramePacer.h"	// Hypersonic (D-309) smooth movement
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
@@ -1742,6 +1743,13 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	}
 	m_needRecalcBoneParticleSystems = false;
 	m_fullyObscuredByShroud = false;
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309)
+	for (i = 0; i < MAX_TURRETS; ++i)
+	{
+		m_drawnTurretAngle[i][0] = m_drawnTurretAngle[i][1] = 0.0f;
+		m_drawnTurretPitch[i][0] = m_drawnTurretPitch[i][1] = 0.0f;
+	}
+	m_drawnTurretFrame = ~0u;
 
 	// only validate the current time-of-day and weather conditions by default.
 	getW3DModelDrawModuleData()->validateStuffForTimeAndWeather(getDrawable(),
@@ -2422,6 +2430,38 @@ void W3DModelDraw::handleClientTurretPositioning()
 	if (!m_curState || !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
 		return;
 
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309): between two logic frames the turret is drawn
+	// between its last two logic angles, like the hull (Drawable::draw). Model: TheSuperHackers draft PR #2598
+	// (mirelle7). Samples are taken on the first draw of each logic frame; a gap (not drawn last frame) starts over.
+	const Object *turretObj = getDrawable()->getObject();
+	const AIUpdateInterface* turretAI = turretObj ? turretObj->getAIUpdateInterface() : nullptr;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (now != m_drawnTurretFrame)
+	{
+		const Bool continuous = (m_drawnTurretFrame != ~0u && m_drawnTurretFrame + 1 == now);
+		for (int s = 0; s < MAX_TURRETS; ++s)
+		{
+			Real angle = 0;
+			Real pitch = 0;
+			if (turretAI)
+				turretAI->getTurretRotAndPitch((WhichTurretType)s, &angle, &pitch);
+			m_drawnTurretAngle[s][0] = continuous ? m_drawnTurretAngle[s][1] : angle;
+			m_drawnTurretPitch[s][0] = continuous ? m_drawnTurretPitch[s][1] : pitch;
+			m_drawnTurretAngle[s][1] = angle;
+			m_drawnTurretPitch[s][1] = pitch;
+		}
+		m_drawnTurretFrame = now;
+	}
+	Real turretPhase = 1.0f;
+	if (TheFramePacer->isDrawingBetweenLogicFrames())
+	{
+		turretPhase = TheFramePacer->getLogicFramePhase();
+		if (turretPhase < 0.0f)
+			turretPhase = 0.0f;
+		if (turretPhase > 1.0f)
+			turretPhase = 1.0f;
+	}
+
 	for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
 	{
 		const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
@@ -2429,12 +2469,17 @@ void W3DModelDraw::handleClientTurretPositioning()
 		Real turretPitch = 0;
 		if (tur.m_turretAngleBone || tur.m_turretPitchBone)
 		{
-			const Object *obj = getDrawable()->getObject();
-			if (obj)
+			if (turretAI)
 			{
-				const AIUpdateInterface* ai = obj->getAIUpdateInterface();
-				if (ai)
-					ai->getTurretRotAndPitch((WhichTurretType)tslot, &turretAngle, &turretPitch);
+				// D-309: the live logic angles at phase 1 (and whenever drawing runs at the logic rate), as before
+				turretAI->getTurretRotAndPitch((WhichTurretType)tslot, &turretAngle, &turretPitch);
+				if (turretPhase < 1.0f)
+				{
+					turretAngle = m_drawnTurretAngle[tslot][0]
+						+ stdAngleDiff(m_drawnTurretAngle[tslot][1], m_drawnTurretAngle[tslot][0]) * turretPhase;
+					turretPitch = m_drawnTurretPitch[tslot][0]
+						+ (m_drawnTurretPitch[tslot][1] - m_drawnTurretPitch[tslot][0]) * turretPhase;
+				}
 			}
 
 			// do turret, if any
@@ -2502,6 +2547,10 @@ void W3DModelDraw::handleClientRecoil()
 
 	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
 
+	// Hypersonic @tweak (Generals Hypersonic D-309 step 2): recoil and muzzle flash run per logic time, not per drawn
+	// frame, so a muzzle flash shows as long at 60 or 144 FPS as at 30 (the step is 1 at 30 / 30: as before)
+	const Real drawStep = TheFramePacer->getDrawStepScale();
+
 	// do recoil, if any
 	for (int wslot = 0; wslot < WEAPONSLOT_COUNT; ++wslot)
 	{
@@ -2534,8 +2583,23 @@ void W3DModelDraw::handleClientRecoil()
 
 					case WeaponRecoilInfo::RECOIL_START:
 					case WeaponRecoilInfo::RECOIL:
-						recoils[i].m_shift += recoils[i].m_recoilRate;
-						recoils[i].m_recoilRate *= d->m_recoilDamping;			// recoil decelerates
+						if (drawStep == 1.0f)
+						{
+							recoils[i].m_shift += recoils[i].m_recoilRate;
+							recoils[i].m_recoilRate *= d->m_recoilDamping;			// recoil decelerates
+						}
+						else
+						{
+							// the same motion as whole logic steps: the rate decays geometrically, so the distance of a part
+							// step is the sum of that series (Codex)
+							const Real damping = d->m_recoilDamping;
+							const Real decay = (Real)pow( (double)damping, (double)drawStep );
+							if (fabs(1.0f - damping) > 0.0001f)
+								recoils[i].m_shift += recoils[i].m_recoilRate * (1.0f - decay) / (1.0f - damping);
+							else
+								recoils[i].m_shift += recoils[i].m_recoilRate * drawStep;
+							recoils[i].m_recoilRate *= decay;
+						}
 						if (recoils[i].m_shift >= d->m_maxRecoil)
 						{
 							recoils[i].m_shift = d->m_maxRecoil;
@@ -2548,7 +2612,7 @@ void W3DModelDraw::handleClientRecoil()
 						break;
 
 					case WeaponRecoilInfo::SETTLE:
-						recoils[i].m_shift -= d->m_recoilSettle;
+						recoils[i].m_shift -= d->m_recoilSettle * drawStep;
 						if (recoils[i].m_shift <= 0.0f)
 						{
 							recoils[i].m_shift = 0.0f;
@@ -2570,7 +2634,11 @@ void W3DModelDraw::handleClientRecoil()
 			}
 			else
 			{
-				recoils[i].m_state = WeaponRecoilInfo::IDLE;
+				// Hypersonic @tweak (D-309 step 2): a muzzle flash without a recoil bone shows for one logic frame, as at 30
+				// (stock: one drawn frame)
+				recoils[i].m_flashAge += drawStep;
+				if (recoils[i].m_state != WeaponRecoilInfo::RECOIL_START || recoils[i].m_flashAge >= 1.0f)
+					recoils[i].m_state = WeaponRecoilInfo::IDLE;
 				//DEBUG_LOG(("reset Draw %08lx state %08lx",this,m_curState));
 			}
 		}
@@ -3758,6 +3826,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 		WeaponRecoilInfo& recoil = m_weaponRecoilInfoVec[wslot][specificBarrelToUse];
 		recoil.m_state = WeaponRecoilInfo::RECOIL_START;
 		recoil.m_recoilRate = getW3DModelDrawModuleData()->m_initialRecoil;
+		recoil.m_flashAge = 0.0f;	// Hypersonic (D-309 step 2)
 		if (info.m_muzzleFlashBone != 0)
 			info.setMuzzleFlashHidden(m_renderObject, false);
 	}

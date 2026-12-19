@@ -132,6 +132,7 @@ void LaserUpdate::updateStartPos()
 			//TheGameClient->destroyDrawable( getDrawable() );
 
 			m_startPos.set( *parentDrawable->getPosition() );
+			parentDrawable->addDrawnOffset( m_startPos );	// Hypersonic (D-309 step 2): from the drawn unit
 			DEBUG_CRASH( ("LaserUpdate::updateStartPos() -- Drawable %s is expecting to find a bone %s but can't. Defaulting to position of drawable.",
 				parentDrawable->getTemplate()->getName().str(), m_parentBoneName.str() ) );
 
@@ -148,6 +149,7 @@ void LaserUpdate::updateStartPos()
 	{
 		// Just use parent position
 		m_startPos = *parentDrawable->getPosition();
+		parentDrawable->addDrawnOffset( m_startPos );	// Hypersonic (D-309 step 2): from the drawn unit
 	}
 
 	if( !(m_startPos == oldStartPos) ) // No != operator.  Heh.
@@ -188,6 +190,7 @@ void LaserUpdate::updateEndPos()
 	else
 	{
 		m_endPos = *targetDrawable->getPosition();
+		targetDrawable->addDrawnOffset( m_endPos );	// Hypersonic (D-309 step 2): to the drawn target
 	}
 
 	if( !(m_endPos == oldEndPos) ) // No != operator.  Heh.

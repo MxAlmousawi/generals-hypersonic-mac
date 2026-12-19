@@ -19,6 +19,8 @@
 
 #include "Common/FramePacer.h"
 
+#include "Common/GameEngine.h"	// Hypersonic (D-309): the logic time accumulator for the phase
+
 #include "GameClient/View.h"
 
 #include "GameLogic/GameLogic.h"
@@ -37,6 +39,7 @@ FramePacer::FramePacer()
 
 	m_maxFPS = BaseFps;
 	m_logicTimeScaleFPS = LOGICFRAMES_PER_SECOND;
+	m_renderFrameRate = 0;
 	m_updateTime = 1.0f / (Real)BaseFps; // initialized to something to avoid division by zero on first use
 	m_logicFramePhase = 1.0f;
 	m_enableFpsLimit = FALSE;
@@ -71,6 +74,26 @@ void FramePacer::update()
 		else
 		{
 			m_logicFramePhase = min(1.0f, m_logicFramePhase + timeScale);
+		}
+
+		// Hypersonic @tweak (Generals Hypersonic D-309, Codex review): while GameEngine::canUpdateRegularGameLogic
+		// steps the logic by its time accumulator (drawing faster than a capped logic, no network), take the phase
+		// from that accumulator: the real time already past the current logic frame, in logic frames (0 to 1). The
+		// next update draws before it decides on a logic step, so the drawn time then moves on by exactly the real
+		// time of each frame and never has to wait at a whole frame (adding the coming render step, as the original
+		// rule does, runs past 1 whenever the accumulator sits in the upper half and holds the picture for a draw).
+		// Restarting at one render step on each logic step dropped the remainder: at 144 / 30 (4.8 draws per logic
+		// frame) the drawn steps went 0.21, 0.17, 0.38 logic frames instead of an even 0.21. It shows the units one
+		// render frame later than the original rule. Network games, uncapped / fast-forward logic and 30 / 30 keep
+		// the original phase.
+		if (TheNetwork == nullptr && TheGameEngine != nullptr && timeScale > 0.0f && timeScale < 1.0f)
+		{
+			const Int logicFps = getActualLogicTimeScaleFps(IgnoreFrozenTime);
+			if (logicFps > 0 && logicFps < getActualFramesPerSecondLimit())
+			{
+				const Real past = TheGameEngine->getLogicTimeAccumulator() * (Real)logicFps;
+				m_logicFramePhase = min(1.0f, max(0.0f, past));
+			}
 		}
 	}
 }
@@ -129,7 +152,33 @@ Bool FramePacer::isActualFramesPerSecondLimitEnabled() const
 
 Int FramePacer::getActualFramesPerSecondLimit() const
 {
-	return isActualFramesPerSecondLimitEnabled() ? getFramesPerSecondLimit() : RenderFpsPreset::UncappedFpsValue;
+	if (!isActualFramesPerSecondLimitEnabled())
+		return RenderFpsPreset::UncappedFpsValue;
+
+	// Hypersonic @feature (Generals Hypersonic D-309): the Frame Rate option raises only the draw rate
+	if (isRenderFrameRateRaised())
+		return m_renderFrameRate;
+
+	return getFramesPerSecondLimit();
+}
+
+// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309)
+void FramePacer::setRenderFrameRate( Int fps )
+{
+	m_renderFrameRate = fps > 0 ? fps : 0;
+}
+
+Bool FramePacer::isRenderFrameRateRaised() const
+{
+	return m_renderFrameRate > m_maxFPS && isActualFramesPerSecondLimitEnabled();
+}
+
+Bool FramePacer::isDrawingBetweenLogicFrames() const
+{
+	// Only when drawing may run faster than logic: the Frame Rate option above the game speed, an uncapped draw
+	// with a capped logic (LAN: the network sets the logic rate) or a logic time scale below the draw limit. When
+	// both are the same (30 / 30, the harness at Speed = max) nothing is blended and every frame draws as before.
+	return getActualFramesPerSecondLimit() > getActualLogicTimeScaleFps();
 }
 
 Real FramePacer::getUpdateTime()  const
@@ -211,6 +260,13 @@ Int FramePacer::getActualLogicTimeScaleFps(LogicTimeQueryFlags flags) const
 		return getLogicTimeScaleFps();
 	}
 
+	// Hypersonic @feature (Generals Hypersonic D-309): drawing faster than the game speed for the Frame Rate option;
+	// the logic keeps the game speed, the plain limit, exactly as when drawing ran at that limit.
+	if (isRenderFrameRateRaised())
+	{
+		return getFramesPerSecondLimit();
+	}
+
 	// Returns uncapped value to align with the render update as per the original game behavior.
 	return RenderFpsPreset::UncappedFpsValue;
 }
@@ -234,6 +290,15 @@ Real FramePacer::getLogicTimeStepSeconds(LogicTimeQueryFlags flags) const
 Real FramePacer::getLogicTimeStepMilliseconds(LogicTimeQueryFlags flags) const
 {
 	return MSEC_PER_LOGICFRAME_REAL * getActualLogicTimeScaleOverFpsRatio(flags);
+}
+
+Real FramePacer::getDrawStepScale() const
+{
+	// paused or frozen time count as running (Fable review): the effects keep going as in stock, and 30 / 30 stays 1
+	const LogicTimeQueryFlags flags = IgnoreFrozenTime | IgnoreHaltedGame;
+	if (getActualFramesPerSecondLimit() <= getActualLogicTimeScaleFps(flags))
+		return 1.0f;
+	return getActualLogicTimeScaleOverFpsRatio(flags);
 }
 
 Real FramePacer::getLogicFramePhase() const

@@ -30,6 +30,8 @@
 //           EnemyComputer = Yes|No            Hypersonic @feature D-296: the enemy is a computer player (its units
 //                                             auto-acquire like a computer's), still without scripts (default No)
 //           Speed = max|<fps>                 render (= logic) frame rate; default max: as fast as the PC renders
+//           FrameRate = <fps>|Off             Hypersonic @feature (D-309) the Frame Rate option for this run (not saved):
+//                                             drawing only, above Speed the logic stays at Speed; default the player's
 //           Money / Science / Upgrade / Object / Magazine = <args>   setup, run at game start (see runCommand)
 //           At = <seconds> <command> <args>    a command at that game time
 //           At = <s> BaseStatus <player> <label> <x> <y> <radius>   complete/building structures
@@ -236,6 +238,16 @@ HypersonicScenario::HypersonicScenario() :
 	m_hideUI( TRUE ),
 	m_enemyComputer( FALSE ),
 	m_speedFps( 0 ),
+	m_frameRate( -1 ),
+	m_drawnFrames( 0 ),
+	m_drawnTime( 0.0f ),
+	m_drawnTimeOld( 0.0f ),
+	m_phaseOld( 1.0f ),
+	m_drawnErr2( 0.0f ),
+	m_drawnErr2Old( 0.0f ),
+	m_drawnErrMax( 0.0f ),
+	m_drawnErrMaxOld( 0.0f ),
+	m_drawnSteps( 0 ),
 	m_aiBattle( FALSE ),
 	m_iranSlotState( SLOT_BRUTAL_AI ),
 	m_enemySlotState( SLOT_BRUTAL_AI ),
@@ -439,6 +451,8 @@ void HypersonicScenario::parseLine( std::vector<AsciiString> &tokens, Int line )
 		m_enemyComputer = isYes( tokens[1] );
 	else if( is( key, "Speed" ) && count > 1 )
 		m_speedFps = is( tokens[1], "max" ) ? 0 : atoi( tokens[1].str() );
+	else if( is( key, "FrameRate" ) && count > 1 )	// Hypersonic @feature (D-309)
+		m_frameRate = is( tokens[1], "off" ) ? 0 : atoi( tokens[1].str() );
 	// Hypersonic @feature (D-071 AI battle harness)
 	else if( is( key, "AIBattle" ) && count > 2 )
 	{
@@ -2646,6 +2660,13 @@ void HypersonicScenario::finish( const char *winner )
 		return;
 	m_finished = TRUE;
 	updateStrikes( TRUE );	// Hypersonic @feature (D-110)
+	// Hypersonic @feature (D-309) how many frames were drawn for the logic frames (the draw rate)
+	event( "frame rate: %d client updates over %u logic frames, %u blended drawable draws", m_drawnFrames,
+		TheGameLogic->getFrame(), Drawable::getBlendedDrawCount() );
+	if( m_drawnSteps > 0 )
+		event( "frame rate: drawn step error (logic frames) over %d draws: RMS %.4f, max %.3f; original phase rule RMS %.4f, "
+			"max %.3f", m_drawnSteps, sqrt( m_drawnErr2 / m_drawnSteps ), m_drawnErrMax,
+			sqrt( m_drawnErr2Old / m_drawnSteps ), m_drawnErrMaxOld );
 	if( m_aiBattle )
 	{
 		// Hypersonic @feature (D-071 AI battle harness)
@@ -2709,6 +2730,11 @@ void HypersonicScenario::clientUpdate()
 			TheWritableGlobalData->m_useFpsLimit = FALSE;
 		}
 		event( "speed: %s", m_speedFps > 0 ? "limited" : "max (render frame limit off)" );
+		// Hypersonic @feature (D-309) the Frame Rate option: drawing only
+		if( m_frameRate >= 0 )
+			TheFramePacer->setRenderFrameRate( m_frameRate );
+		event( "frame rate: draw limit %d, logic %d", TheFramePacer->getActualFramesPerSecondLimit(),
+			TheFramePacer->getActualLogicTimeScaleFps() );
 		if( m_hideUI )
 		{
 			HideControlBar();
@@ -2717,7 +2743,33 @@ void HypersonicScenario::clientUpdate()
 		}
 	}
 
+	++m_drawnFrames;	// Hypersonic @feature (D-309)
 	const Int frame = (Int)TheGameLogic->getFrame();
+	// Hypersonic @feature (D-309) how evenly the drawn logic time follows real time: drawn = the last two logic frames
+	// blended by the phase this draw uses; each step is compared with the real time of the last frame in logic frames
+	// (capped at one, as the logic accumulator counts it). The original phase rule (restart at one render step on each
+	// logic step) is simulated alongside. Client only; after the first two game seconds, while drawing runs between
+	// logic frames.
+	{
+		const Real ts = TheFramePacer->getActualLogicTimeScaleOverFpsRatio();
+		const Int logicFps = TheFramePacer->getActualLogicTimeScaleFps();
+		const Real realStep = logicFps > 0 ? min( 1.0f, TheFramePacer->getUpdateTime() * (Real)logicFps ) : ts;
+		m_phaseOld = TheGameLogic->hasUpdated() ? ts : min( 1.0f, m_phaseOld + ts );
+		const Real drawnTime = (Real)frame - 1.0f + TheFramePacer->getLogicFramePhase();
+		const Real drawnTimeOld = (Real)frame - 1.0f + m_phaseOld;
+		if( frame > 2 * LOGICFRAMES_PER_SECOND && TheFramePacer->isDrawingBetweenLogicFrames() && ts > 0.0f && ts < 1.0f )
+		{
+			const Real err = ( drawnTime - m_drawnTime ) - realStep;
+			const Real errOld = ( drawnTimeOld - m_drawnTimeOld ) - realStep;
+			m_drawnErr2 += err * err;
+			m_drawnErr2Old += errOld * errOld;
+			m_drawnErrMax = max( m_drawnErrMax, (Real)fabs( err ) );
+			m_drawnErrMaxOld = max( m_drawnErrMaxOld, (Real)fabs( errOld ) );
+			++m_drawnSteps;
+		}
+		m_drawnTime = drawnTime;
+		m_drawnTimeOld = drawnTimeOld;
+	}
 	Bool shot = FALSE;
 	if( m_nextShot < m_shotFrames.size() && m_shotFrames[m_nextShot] <= frame )
 	{

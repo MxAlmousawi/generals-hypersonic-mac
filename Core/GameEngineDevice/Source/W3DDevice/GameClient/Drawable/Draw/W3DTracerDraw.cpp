@@ -40,6 +40,7 @@
 #include "W3DDevice/GameClient/Module/W3DTracerDraw.h"
 #include "WW3D2/line3d.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "Common/FramePacer.h"	// Hypersonic (D-309 step 2)
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -53,6 +54,9 @@ W3DTracerDraw::W3DTracerDraw( Thing *thing, const ModuleData* moduleData ) : Dra
 
 	// set opacity
 	m_opacity = 1.0f;
+	m_fadeFrame = ~0u;	// Hypersonic (D-309 step 2)
+	m_fadeFrameOpacity = 1.0f;
+	m_fadeFrameAge = 0.0f;
 	m_length = 20.0f;
 	m_width = 0.5f;
 	m_color.red = 0.9f;
@@ -133,11 +137,30 @@ void W3DTracerDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	}
 
+	// Hypersonic @tweak (Generals Hypersonic D-309 step 2): fade and flight per logic time, not per drawn frame, so a
+	// tracer flies as fast and as far at 60 or 144 FPS as at 30 (the step is 1 at 30 / 30: as before)
+	const Real drawStep = TheFramePacer->getDrawStepScale();
 	UnsignedInt expDate = getDrawable()->getExpirationDate();
 	if (expDate != 0)
 	{
-		Real decay = m_opacity / (expDate - TheGameLogic->getFrame());
-		m_opacity -= decay;
+		const UnsignedInt now = TheGameLogic->getFrame();
+		if (drawStep == 1.0f)
+		{
+			Real decay = m_opacity / (expDate - now);
+			m_opacity -= decay;
+		}
+		else
+		{
+			// the stock whole-frame fade (opacity * (R - 1) / R with R frames left), spread over the frame's draws (Codex)
+			if (m_fadeFrame != now)
+			{
+				m_fadeFrame = now;
+				m_fadeFrameOpacity = m_opacity;
+				m_fadeFrameAge = 0.0f;
+			}
+			m_fadeFrameAge = min(1.0f, m_fadeFrameAge + drawStep);
+			m_opacity = m_fadeFrameOpacity * (1.0f - m_fadeFrameAge / (Real)(expDate - now));
+		}
 		m_theTracer->Set_Opacity( m_opacity );
 	}
 
@@ -145,7 +168,7 @@ void W3DTracerDraw::doDrawModule(const Matrix3D* transformMtx)
 	if (m_speedInDistPerFrame != 0.0f)
 	{
 		Matrix3D pos = m_theTracer->Get_Transform();
-		pos.Translate( Vector3( m_speedInDistPerFrame, 0.0f, 0.0 ) );
+		pos.Translate( Vector3( m_speedInDistPerFrame * drawStep, 0.0f, 0.0 ) );
 		m_theTracer->Set_Transform( pos );
 	}
 

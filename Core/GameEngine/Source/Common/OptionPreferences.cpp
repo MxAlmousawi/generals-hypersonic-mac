@@ -975,6 +975,54 @@ void OptionPreferences::saveCameraZoomOut( Real height )
 	pref.write();
 }
 
+// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309)
+static const Int s_frameRateChoices[] = { 30, 60, 90, 120, 144 };
+enum { FRAME_RATE_CHOICES = sizeof( s_frameRateChoices ) / sizeof( s_frameRateChoices[0] ), FRAME_RATE_DEFAULT = 1 };
+
+Int OptionPreferences::getFrameRateChoiceCount()
+{
+	return FRAME_RATE_CHOICES;
+}
+
+Int OptionPreferences::getFrameRateChoice( Int index )
+{
+	if( index < 0 || index >= FRAME_RATE_CHOICES )
+		index = FRAME_RATE_DEFAULT;
+	return s_frameRateChoices[ index ];
+}
+
+Int OptionPreferences::getFrameRateDefaultIndex()
+{
+	return FRAME_RATE_DEFAULT;
+}
+
+Int OptionPreferences::findFrameRateIndex( Int fps )
+{
+	Int best = FRAME_RATE_DEFAULT;
+	Int bestDiff = -1;
+	for( Int i = 0; i < FRAME_RATE_CHOICES; ++i )
+	{
+		const Int diff = abs( s_frameRateChoices[ i ] - fps );
+		if( bestDiff < 0 || diff < bestDiff )
+		{
+			best = i;
+			bestDiff = diff;
+		}
+	}
+	return best;
+}
+
+Int OptionPreferences::getFrameRate() const
+{
+	OptionPreferences::const_iterator it = find("FrameRate");
+	if (it == end())
+		return s_frameRateChoices[ FRAME_RATE_DEFAULT ];
+	const Int fps = atoi(it->second.str());
+	if (fps <= 0)
+		return s_frameRateChoices[ FRAME_RATE_DEFAULT ];
+	return s_frameRateChoices[ findFrameRateIndex( fps ) ];	// only the listed choices
+}
+
 Real OptionPreferences::getGameWindowTransitionSpeedMultiplier() const
 {
 	OptionPreferences::const_iterator it = find("GameWindowTransitionSpeedMultiplier");

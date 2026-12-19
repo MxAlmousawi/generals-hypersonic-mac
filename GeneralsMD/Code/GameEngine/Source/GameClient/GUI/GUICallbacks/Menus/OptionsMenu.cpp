@@ -35,6 +35,7 @@
 #include "Common/AudioAffect.h"
 #include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
+#include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
 #include "Common/OptionPreferences.h"
 #include "Common/GameLOD.h"
@@ -127,6 +128,10 @@ static GameWindow *		checkMoveAnchor			= nullptr;
 // Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223)
 static NameKeyType		comboBoxCameraZoomOutID	= NAMEKEY_INVALID;
 static GameWindow *		comboBoxCameraZoomOut		= nullptr;
+
+// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309)
+static NameKeyType		comboBoxFrameRateID	= NAMEKEY_INVALID;
+static GameWindow *		comboBoxFrameRate		= nullptr;
 
 static NameKeyType		buttonFirewallRefreshID	= NAMEKEY_INVALID;
 static GameWindow *		buttonFirewallRefresh		= nullptr;
@@ -239,6 +244,10 @@ static void setDefaults()
 	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): 550, GameData.ini's (D-145)
 	if( comboBoxCameraZoomOut )
 		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut, OptionPreferences::getCameraZoomOutDefaultIndex() );
+
+	// Hypersonic @feature Frame Rate option (Generals Hypersonic D-309): 60
+	if( comboBoxFrameRate )
+		GadgetComboBoxSetSelectedPos( comboBoxFrameRate, OptionPreferences::getFrameRateDefaultIndex() );
 
 	if constexpr (ModifyDisplaySettings)
 	{
@@ -421,6 +430,22 @@ static void saveOptions()
 			prefString.format( "%d", (Int)height );
 			(*pref)["CameraZoomOut"] = prefString;
 			OptionPreferences::applyCameraZoomOut( height );
+		}
+	}
+
+	//-------------------------------------------------------------------------------------------------
+	// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): saved, applied at once (in game
+	// too). Only the draw rate: the pacer keeps its own value, the game speed and LAN pacing are untouched.
+	if( comboBoxFrameRate )
+	{
+		GadgetComboBoxGetSelectedPos( comboBoxFrameRate, &index );
+		if( index >= 0 && index < OptionPreferences::getFrameRateChoiceCount() )
+		{
+			const Int fps = OptionPreferences::getFrameRateChoice( index );
+			AsciiString prefString;
+			prefString.format( "%d", fps );
+			(*pref)["FrameRate"] = prefString;
+			TheFramePacer->setRenderFrameRate( fps );
 		}
 	}
 
@@ -1306,6 +1331,22 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		const Real saved = pref->getCameraZoomOut();
 		GadgetComboBoxSetSelectedPos( comboBoxCameraZoomOut,
 			OptionPreferences::findCameraZoomOutIndex( saved > 0.0f ? saved : TheGlobalData->m_maxCameraHeight ) );
+	}
+
+	// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): the saved choice
+	comboBoxFrameRateID = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:ComboBoxFrameRate" );
+	comboBoxFrameRate = TheWindowManager->winGetWindowFromId( nullptr, comboBoxFrameRateID );
+	if( comboBoxFrameRate )
+	{
+		GadgetComboBoxReset( comboBoxFrameRate );
+		GadgetComboBoxSetMaxDisplay( comboBoxFrameRate, OptionPreferences::getFrameRateChoiceCount() );
+		for( Int i = 0; i < OptionPreferences::getFrameRateChoiceCount(); ++i )
+		{
+			UnicodeString entry = TheGameText->FETCH_OR_SUBSTITUTE_FORMAT( "GUI:HypersonicFrameRateEntry", L"%d FPS",
+				OptionPreferences::getFrameRateChoice( i ) );
+			GadgetComboBoxAddEntry( comboBoxFrameRate, entry, color );
+		}
+		GadgetComboBoxSetSelectedPos( comboBoxFrameRate, OptionPreferences::findFrameRateIndex( pref->getFrameRate() ) );
 	}
 
 	//Check if level was never set and default to setting most suitable for system.

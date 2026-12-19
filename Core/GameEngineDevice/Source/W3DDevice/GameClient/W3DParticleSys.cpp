@@ -166,7 +166,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		UnsignedInt particleCount = 0;
 		for (Particle* vp = sys->getFirstParticle(); vp; vp = vp->m_systemNext)
 		{
-			const Coord3D* pos = vp->getPosition();
+			Coord3D drawPos;	// Hypersonic (D-309 step 2): where it is drawn (see Particle::getDrawPosition)
+			const Coord3D* pos = vp->getDrawPosition(drawPos);
 			const Real psize = vp->getSize();
 
 			//Test if particle is at the screen or terrain edges.
@@ -244,7 +245,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			if (p->isCulled())
 				continue;
 
-			pos = p->getPosition();
+			Coord3D drawPos;	// Hypersonic (D-309 step 2): a fresh trail piece stays on the drawn nozzle
+			pos = p->getDrawPosition(drawPos);
 			psize = p->getSize();
 
 			m_fieldParticleCount += ( sys->getPriority() == AREA_EFFECT && sys->isFieldParticle() );

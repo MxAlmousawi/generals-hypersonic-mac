@@ -143,4 +143,14 @@ public:
 	static void applyCameraZoomOut( Real height );				///< set MaxCameraHeight now and adjust the tactical view
 	static Real stepCameraZoomOut( Real height, Int steps );	///< the choice `steps` entries away from the nearest one (clamped)
 	static void saveCameraZoomOut( Real height );				///< write "CameraZoomOut" to the player's Options.ini
+
+	// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): "FrameRate" in Options.ini, the
+	// draw rate cap (30 / 60 / 90 / 120 / 144, default 60). Game logic stays at the game speed (30); FramePacer draws
+	// the frames in between and the drawables blend their last two logic positions. Never written to GlobalData's
+	// FramesPerSecondLimit, so LAN pacing and the skirmish/replay setup are unchanged (D-282).
+	Int getFrameRate() const;												///< the saved choice, else the default
+	static Int getFrameRateChoiceCount();
+	static Int getFrameRateChoice( Int index );
+	static Int getFrameRateDefaultIndex();
+	static Int findFrameRateIndex( Int fps );						///< the nearest choice
 };

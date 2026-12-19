@@ -1824,6 +1824,10 @@ void Object::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPo
 	}
 	if (m_drawable)
 	{
+		// Hypersonic @feature smooth movement (Generals Hypersonic D-309): the drawable keeps the transform before this
+		// logic frame's first change, to draw between the two. Client state only; nothing here reads it back.
+		if (oldMtx)
+			m_drawable->noteLogicTransformChange( oldMtx );
   	m_drawable->setTransformMatrix( this->getTransformMatrix() );
 	}
 

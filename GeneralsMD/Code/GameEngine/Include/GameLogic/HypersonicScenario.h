@@ -210,6 +210,16 @@ private:
 	Bool												m_hideUI;
 	Bool												m_enemyComputer;		///< Hypersonic @feature D-296: EnemyComputer = Yes makes the enemy a computer player (no scripts)
 	Int													m_speedFps;					///< Speed: render/logic frame limit, 0 = none (as fast as possible)
+	Int													m_frameRate;				///< Hypersonic @feature (D-309) FrameRate: draw rate option, -1 = the player's, 0 = off
+	Int													m_drawnFrames;			///< Hypersonic @feature (D-309) client updates while running (draw-rate proof)
+	Real												m_drawnTime;				///< D-309: logic time the last draw showed (frame - 1 + phase)
+	Real												m_drawnTimeOld;			///< D-309: the same with the original (TheSuperHackers) phase rule
+	Real												m_phaseOld;					///< D-309: that original phase, simulated
+	Real												m_drawnErr2;				///< D-309: sum of squared step errors (drawn step - real time step)
+	Real												m_drawnErr2Old;
+	Real												m_drawnErrMax;
+	Real												m_drawnErrMaxOld;
+	Int													m_drawnSteps;
 	// Hypersonic @feature (D-071 AI battle harness)
 	Bool												m_aiBattle;					///< AIBattle: both sides are skirmish AIs, the local player observes
 	Int													m_iranSlotState;		///< SlotState of the Iran AI (SLOT_EASY_AI, SLOT_MED_AI, SLOT_BRUTAL_AI)

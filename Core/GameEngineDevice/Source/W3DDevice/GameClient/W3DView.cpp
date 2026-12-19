@@ -1431,7 +1431,7 @@ void W3DView::update()
 			if (followFactor<0) {
 				followFactor = 0.05f;
 			} else {
-				followFactor += 0.05f;
+				followFactor += 0.05f * TheFramePacer->getDrawStepScale();	// Hypersonic (D-309 step 2): per logic time
 				if (followFactor>1.0f) followFactor = 1.0f;
 			}
 			if (getCameraLockDrawable() != nullptr)
@@ -1478,7 +1478,13 @@ void W3DView::update()
 			}
 			else
 			{	Coord3D objpos = *cameraLockObj->getPosition();
+				// Hypersonic @feature (Generals Hypersonic D-309 step 2): follow the unit where it is drawn
+				if (const Drawable *lockDraw = cameraLockObj->getDrawable())
+					lockDraw->addDrawnOffset(objpos);
 				Coord3D curpos = getPosition();
+				// Hypersonic @tweak (Generals Hypersonic D-309, Fable review): the catch-up fractions below are per logic
+				// frame; spread over the drawn frames they take as long at 60 or 144 FPS as at 30 (step 1 at 30: as before)
+				const Real lockStep = TheFramePacer->getDrawStepScale();
 				// don't "snap" directly to the pos, but move there smoothly.
 				Real snapThreshSqr = sqr(TheGlobalData->m_partitionCellSize);
 				Real curDistSqr = sqr(curpos.x - objpos.x) + sqr(curpos.y - objpos.y);
@@ -1501,13 +1507,24 @@ void W3DView::update()
 							Real ratio = 1.0f - snapThreshSqr/curDistSqr;
 
 							// move halfway there.
-							curpos.x += dx*ratio*0.5f;
-							curpos.y += dy*ratio*0.5f;
+							if (lockStep == 1.0f)
+							{
+								curpos.x += dx*ratio*0.5f;
+								curpos.y += dy*ratio*0.5f;
+							}
+							else
+							{
+								const Real part = 1.0f - (Real)pow((double)(1.0f - ratio*0.5f), (double)lockStep);	// D-309 (Codex)
+								curpos.x += dx*part;
+								curpos.y += dy*part;
+							}
 						}
 						else
 						{
 							// we're inside our 'play' tolerance.  Move slowly to the obj
 							Real ratio = 0.01f * m_lockDist;
+							if (lockStep != 1.0f && ratio > 0.0f && ratio < 1.0f)
+								ratio = 1.0f - (Real)pow((double)(1.0f - ratio), (double)lockStep);
 							Real dx = objpos.x-curpos.x;
 							Real dy = objpos.y-curpos.y;
 							curpos.x += dx*ratio;
@@ -1516,8 +1533,11 @@ void W3DView::update()
 					}
 					else
 					{
-						curpos.x += dx*followFactor;
-						curpos.y += dy*followFactor;
+						Real follow = followFactor;
+						if (lockStep != 1.0f && follow > 0.0f && follow < 1.0f)
+							follow = 1.0f - (Real)pow((double)(1.0f - follow), (double)lockStep);
+						curpos.x += dx*follow;
+						curpos.y += dy*follow;
 					}
 				}
 				if (!(TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript()) && !TheGameLogic->isGamePaused()) {
@@ -1544,7 +1564,8 @@ void W3DView::update()
 							normAngle(oldZRot);
 							Real diffRot = idealZRot - oldZRot;
 							normAngle(diffRot);
-							View::setAngle(m_angle + diffRot * 0.1f);
+							const Real turn = (lockStep == 1.0f) ? 0.1f : 1.0f - (Real)pow(0.9, (double)lockStep);	// D-309
+							View::setAngle(m_angle + diffRot * turn);
 						}
 					}
 				}

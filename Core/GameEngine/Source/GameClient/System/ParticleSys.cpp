@@ -298,6 +298,9 @@ Particle::Particle( ParticleSystem *system, const ParticleInfo *info )
 	m_system = system;
 
 	m_isCulled = FALSE;
+	m_drawLeadEmitter = INVALID_DRAWABLE_ID;	// Hypersonic (D-309 step 2)
+	m_drawLeadFrame = 0;
+	m_drawLead = 0.0f;
 	m_accel.x = 0.0f;
 	m_accel.y = 0.0f;
 	m_accel.z = 0.0f;
@@ -406,6 +409,43 @@ Particle::~Particle()
 	TheParticleSystemManager->removeParticle(this);
 
 	//DEBUG_ASSERTLOG(!(totalParticleCount % 100 == 0), ( "TotalParticleCount = %d", m_totalParticleCount ));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2), see the header
+// ------------------------------------------------------------------------------------------------
+void Particle::setDrawLead( DrawableID emitter, Real lead )
+{
+	m_drawLeadEmitter = emitter;
+	m_drawLeadFrame = TheGameLogic->getFrame();
+	m_drawLead = lead;
+}
+
+// ------------------------------------------------------------------------------------------------
+const Coord3D *Particle::getDrawPosition( Coord3D &tmp ) const
+{
+	// only the particles of the latest logic step can be ahead of the drawn model
+	if( m_drawLeadEmitter == INVALID_DRAWABLE_ID || m_drawLeadFrame != TheGameLogic->getFrame() )
+		return &m_pos;
+	const Drawable *emitter = TheGameClient->findDrawableByID( m_drawLeadEmitter );
+	if( emitter == nullptr )
+		return &m_pos;
+	Coord3D offset;
+	Real t;
+	if( !emitter->getDrawnOffset( offset, &t ) || t >= 1.0f )
+		return &m_pos;
+	// the model is drawn at t of its step (offset = the rest of the step, backwards). A particle emitted at m_drawLead
+	// of that step that the drawing has not reached yet (lead > t) waits at the drawn emitter; the first particle of
+	// the step (lead <= t) is already behind the model and stays where it is.
+	Real f = ( m_drawLead - t ) / ( 1.0f - t );
+	if( f <= 0.0f )
+		return &m_pos;
+	if( f > 1.0f )
+		f = 1.0f;
+	tmp.x = m_pos.x + offset.x * f;
+	tmp.y = m_pos.y + offset.y * f;
+	tmp.z = m_pos.z + offset.z * f;
+	return &tmp;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1214,6 +1254,7 @@ ParticleSystem::ParticleSystem( const ParticleSystemTemplate *sysTemplate,
 
 	m_attachedToDrawableID = INVALID_DRAWABLE_ID;
 	m_attachedToObjectID = INVALID_ID;
+	m_lastEmitLead = 1.0f;	// Hypersonic (D-309 step 2)
 
 	m_isLocalIdentity = true;
 	m_localTransform.Make_Identity();
@@ -1979,6 +2020,10 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 		info.m_pos.x = pr.X - emissionAdjustment.x;
 		info.m_pos.y = pr.Y - emissionAdjustment.y;
 		info.m_pos.z = pr.Z - emissionAdjustment.z;
+		// Hypersonic (D-309 step 2): this particle's place on the emitter's step; with no step (the system's first
+		// emission, or an emitter that stood still) it is at the emitter now (Codex)
+		const Bool noStep = frameDeltaPos.x == 0.0f && frameDeltaPos.y == 0.0f && frameDeltaPos.z == 0.0f;
+		m_lastEmitLead = noStep ? 1.0f : 1.0f - frameStep;
 
 		// transform particle velocity to world coordinates
 		Vector3 v, vr;
@@ -2111,9 +2156,12 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 						if (!m_isEmitAboveGroundOnly || (info->m_pos.z >= TheTerrainLogic->getGroundHeight(info->m_pos.x, info->m_pos.y)))
 						{
 							// actually create a particle
+							const Real emitLead = m_lastEmitLead;	// Hypersonic (D-309 step 2)
+							const DrawableID emitter = getDrawLeadEmitter();
 							Particle *p = createParticle( info, priority );
 							if (p == nullptr)
 								continue;
+							p->setDrawLead( emitter, emitLead );
 
 							if (m_attachedSystemName.isEmpty() == false)
 							{
@@ -2131,8 +2179,10 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 							{
 								ParticleInfo mergeInfo = ParticleSystem::mergeRelatedParticleSystems(this, m_slaveSystem, false);
 
-								// create slaved particle
-								m_slaveSystem->createParticle( &mergeInfo, priority );
+								// create slaved particle (Hypersonic D-309 step 2: on the master's emitter, as the master's particle)
+								Particle *slave = m_slaveSystem->createParticle( &mergeInfo, priority );
+								if (slave != nullptr)
+									slave->setDrawLead( emitter, m_lastEmitLead );
 							}
 						}
 					}
@@ -2214,6 +2264,25 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 	}
 
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2): a particle emitted now leaves this drawable.
+// Systems in world space (bones of an animated model) or controlled by a particle keep their own placement.
+// ------------------------------------------------------------------------------------------------
+DrawableID ParticleSystem::getDrawLeadEmitter() const
+{
+	if( m_isIdentity || m_skipParentXfrm || m_controlParticle != nullptr )
+		return INVALID_DRAWABLE_ID;
+	if( m_attachedToDrawableID != INVALID_DRAWABLE_ID )
+		return m_attachedToDrawableID;
+	if( m_attachedToObjectID != INVALID_ID )
+	{
+		const Object *obj = TheGameLogic->findObjectByID( m_attachedToObjectID );
+		if( obj != nullptr && obj->getDrawable() != nullptr )
+			return obj->getDrawable()->getID();
+	}
+	return INVALID_DRAWABLE_ID;
 }
 
 // ------------------------------------------------------------------------------------------------

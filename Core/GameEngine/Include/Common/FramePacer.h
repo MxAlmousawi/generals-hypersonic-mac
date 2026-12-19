@@ -67,7 +67,22 @@ public:
 	Real getLogicTimeStepSeconds(LogicTimeQueryFlags flags = 0) const; ///< Get the logic time step in seconds
 	Real getLogicTimeStepMilliseconds(LogicTimeQueryFlags flags = 0) const; ///< Get the logic time step in milliseconds
 
+	// Hypersonic @feature (Generals Hypersonic D-309 step 2): how much logic time one drawn frame shows, in logic frames:
+	// 1 while drawing runs at the logic rate (exactly as before), less when drawing between logic frames. For client
+	// effects that count drawn frames (fades, tracers, recoil, wheels, treads) so they last as long as at 30.
+	Real getDrawStepScale() const;
 	Real getLogicFramePhase() const; ///< Get how far the current render step reaches into the current logic frame, in [0,1]. Used to interpolate render updates between logic updates.
+
+	// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309; D-282 lessons).
+	// The player's choice raises only the draw rate. The plain limit (setFramesPerSecondLimit: GameData's
+	// FramesPerSecondLimit, the skirmish game speed, a script's SET_FPS_LIMIT, the harness Speed) stays the game speed:
+	// while the choice is above it, logic keeps running at the plain limit through the logic time step accumulator. The
+	// choice never touches GlobalData::m_framesPerSecondLimit or m_useFpsLimit, so LAN pacing (ConnectionManager) and
+	// the new game / restart setup (MSG_NEW_GAME) see exactly what they saw before. 0 = off.
+	void setRenderFrameRate( Int fps );
+	Int  getRenderFrameRate() const { return m_renderFrameRate; }
+	Bool isRenderFrameRateRaised() const; ///< the choice draws faster than the plain limit, which is on
+	Bool isDrawingBetweenLogicFrames() const; ///< D-309: drawn frames fall between logic frames, so drawables blend their last two logic transforms
 
 protected:
 
@@ -75,6 +90,7 @@ protected:
 
 	Int m_maxFPS; ///< Maximum frames per second for rendering
 	Int m_logicTimeScaleFPS; ///< Maximum frames per second for logic time scale
+	Int m_renderFrameRate; ///< Hypersonic (D-309): the player's Frame Rate option, drawing only; 0 = off
 
 	Real m_updateTime; ///< Last update delta time in seconds
 	Real m_logicFramePhase; ///< How far the current render step reaches into the current logic frame, ranging 0 to 1.

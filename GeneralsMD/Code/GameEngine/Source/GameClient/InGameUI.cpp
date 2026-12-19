@@ -6244,6 +6244,9 @@ void InGameUI::drawRenderFps(Int &x, Int &y)
 	if (TheGlobalData->m_useFpsLimit)
 	{
 		renderFpsLimit = (UnsignedInt)TheFramePacer->getFramesPerSecondLimit();
+		// Hypersonic @feature (Generals Hypersonic D-309): show the Frame Rate option's draw limit when it raises it
+		if (TheFramePacer->isRenderFrameRateRaised())
+			renderFpsLimit = (UnsignedInt)TheFramePacer->getRenderFrameRate();
 		if (renderFpsLimit == RenderFpsPreset::UncappedFpsValue)
 		{
 			renderFpsLimit = 0u;

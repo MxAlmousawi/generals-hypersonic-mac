@@ -80,6 +80,7 @@
 #include "GameClient/GameText.h"
 
 #include "WW3D2/ww3d.h"
+#include "WWMath/quat.h"	// Hypersonic (D-309) smooth movement
 
 #define VERY_TRANSPARENT_MATERIAL_PASS_OPACITY (0.001f)
 #define MATERIAL_PASS_OPACITY_FADE_SCALAR (0.8f)
@@ -379,6 +380,7 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
   m_fadeMode = FADING_NONE;
 	m_timeElapsedFade = 0;
+	m_fadeTimeFraction = 0.0f;
 	m_timeToFade = 0;
 
 	m_shroudClearFrame = InvalidShroudClearFrame;
@@ -392,6 +394,16 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
 	m_locoInfo = nullptr;
 	m_physicsXform = nullptr;
+
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309)
+	m_interpPrevMtx.Make_Identity();
+	m_interpFrame = ~0u;
+	m_interpDrawnFrame = ~0u;
+	m_interpSkipFrame = ~0u;
+	m_interpDeathFrame = ~0u;
+	m_renderHeldMtx.Make_Identity();
+	m_renderHeldValid = FALSE;
+	m_interpBlend = FALSE;
 
 	// sanity
 	if( TheGameClient == nullptr || thingTemplate == nullptr )
@@ -815,7 +827,19 @@ Bool Drawable::getCurrentWorldspaceClientBonePositions(const char* boneName, Mat
 	{
 		const ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
 		if (di && di->getCurrentWorldspaceClientBonePositions(boneName, transform))
+		{
+			// Hypersonic @feature smooth movement (Generals Hypersonic D-309, Fable review): read before this drawable is
+			// drawn this frame (a rider drawn before its carrier, a laser from a bone), the render object still holds an
+			// older transform; move the bone to this frame's drawn position. Zero at 30 / 30.
+			Matrix3D delta;
+			if (getRenderLag(delta))
+			{
+				Matrix3D moved;
+				Matrix3D::Multiply(delta, transform, &moved);
+				transform = moved;
+			}
 			return true;
+		}
 	}
 	return false;
 }
@@ -1047,6 +1071,7 @@ void Drawable::fadeOut( UnsignedInt frames )		///< cloak object
 	m_fadeMode = FADING_OUT;
 	m_timeToFade = frames;
 	m_timeElapsedFade = 0;
+	m_fadeTimeFraction = 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1058,6 +1083,7 @@ void Drawable::fadeIn( UnsignedInt frames )		///< decloak object
 	m_fadeMode = FADING_IN;
 	m_timeToFade = frames;
 	m_timeElapsedFade = 0;
+	m_fadeTimeFraction = 0.0f;
 }
 
 
@@ -1146,10 +1172,20 @@ void Drawable::updateDrawable()
 		// handle fading in or out
 		if (m_fadeMode != FADING_NONE)
 		{
-			Real numer = (m_fadeMode == FADING_IN) ? (m_timeElapsedFade) : (m_timeToFade-m_timeElapsedFade);
+			// Hypersonic @tweak (Generals Hypersonic D-309 step 2): the fade counts logic time, not drawn frames, so it
+			// takes as long at 60 or 144 FPS as at 30 (at 30 / 30 the step is 1: every frame exactly as before)
+			Real elapsed = (Real)m_timeElapsedFade + m_fadeTimeFraction;
+			if (elapsed > (Real)m_timeToFade)
+				elapsed = (Real)m_timeToFade;	// the last draw of a fade shows its end (Codex); never past it
+			Real numer = (m_fadeMode == FADING_IN) ? (elapsed) : ((Real)m_timeToFade-elapsed);
 
 			setDrawableOpacity(numer/(Real)m_timeToFade);
-			++m_timeElapsedFade;
+			m_fadeTimeFraction += TheFramePacer->getDrawStepScale();
+			while (m_fadeTimeFraction >= 1.0f)
+			{
+				m_fadeTimeFraction -= 1.0f;
+				++m_timeElapsedFade;
+			}
 
 			if (m_timeElapsedFade > m_timeToFade)
 				m_fadeMode = FADING_NONE;
@@ -1167,7 +1203,7 @@ void Drawable::updateDrawable()
 			{
 				//LERP
 				(*dm)->setTerrainDecalOpacity(m_decalOpacity);
-				m_decalOpacity += m_decalOpacityFadeRate;
+				m_decalOpacity += m_decalOpacityFadeRate * TheFramePacer->getDrawStepScale();	// Hypersonic (D-309 step 2): logic time
 			}
 			//---------------
 
@@ -1351,17 +1387,35 @@ void Drawable::applyPhysicsXform(Matrix3D* mtx)
 {
 	if (m_physicsXform != nullptr)
 	{
-		// TheSuperHackers @tweak Update the physics transform on every WW Sync only.
-		// All calculations are originally catered to a 30 fps logic step.
+		// TheSuperHackers @tweak Advance physics only on WW Sync frames.
 		if (WW3D::Get_Sync_Frame_Time() != 0)
 		{
+			m_physicsXform->setPrevTotals();
 			calcPhysicsXform(*m_physicsXform);
+
+			// New or previously undrawn objects have no result from the previous logic step.
+			if (m_physicsXform->m_syncTime != WW3D::Get_Previous_Sync_Time())
+			{
+				m_physicsXform->setPrevTotals();
+			}
+			m_physicsXform->m_syncTime = WW3D::Get_Sync_Time();
 		}
 
-		mtx->Translate(0.0f, 0.0f, m_physicsXform->m_totalZ);
-		mtx->Rotate_Y( m_physicsXform->m_totalPitch );
-		mtx->Rotate_X( -m_physicsXform->m_totalRoll );
-		mtx->Rotate_Z( m_physicsXform->m_totalYaw );
+		// TheSuperHackers @tweak bobtista 14/09/2026 Interpolate the rendered transform between
+		// logic frames, so the motion stays smooth when the render rate is above the logic rate.
+		// Hypersonic (D-309): ported from upstream 6e21c946d; only while frames are drawn between logic frames (Frame
+		// Rate option above the game speed), otherwise the last result as before.
+		const Real t = TheFramePacer->isDrawingBetweenLogicFrames() ? TheFramePacer->getLogicFramePhase() : 1.0f;
+
+		const Real interpPitch = WWMath::Lerp(m_physicsXform->m_prevTotalPitch, m_physicsXform->m_totalPitch, t);
+		const Real interpRoll = WWMath::Lerp(m_physicsXform->m_prevTotalRoll, m_physicsXform->m_totalRoll, t);
+		const Real interpYaw = WWMath::Lerp(m_physicsXform->m_prevTotalYaw, m_physicsXform->m_totalYaw, t);
+		const Real interpZ = WWMath::Lerp(m_physicsXform->m_prevTotalZ, m_physicsXform->m_totalZ, t);
+
+		mtx->Translate(0.0f, 0.0f, interpZ);
+		mtx->Rotate_Y( interpPitch );
+		mtx->Rotate_X( -interpRoll );
+		mtx->Rotate_Z( interpYaw );
 	}
 }
 
@@ -2650,6 +2704,27 @@ void Drawable::draw()
 
 	// call the database defined draw action method
 	Matrix3D transformMtx = *getTransformMatrix();
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309): between two logic frames, draw the object between
+	// its last two logic transforms. Only this local copy changes; the drawable's and object's transforms stay the logic ones.
+	{
+		// not drawn during the previous logic frame (hidden in a container or tunnel, stealthed, fogged, off screen):
+		// no blend for the whole logic frame it reappears in, so it appears at once where it is and never sweeps in
+		// from where it was hidden (Codex review)
+		const UnsignedInt drawFrame = TheGameLogic->getFrame();
+		if( m_interpDrawnFrame != drawFrame && m_interpDrawnFrame + 1 != drawFrame )
+			m_interpSkipFrame = drawFrame;
+		m_interpDrawnFrame = drawFrame;
+		// step 2: the logic frame it dies in (a missile or drone that blows up and stays for its death) is drawn at the
+		// logic position, where its explosion is, never a little behind it
+		if( m_interpDeathFrame == ~0u && m_object != nullptr && m_object->isEffectivelyDead() )
+			m_interpDeathFrame = drawFrame;
+	}
+	calcDrawnTransform( transformMtx );
+	{
+		// what the render objects hold from now on (see getRenderLag)
+		m_renderHeldMtx = transformMtx;
+		m_renderHeldValid = TRUE;
+	}
 	if (!isInstanceIdentity())
 	{
 #ifdef ALLOW_TEMPORARIES
@@ -2670,6 +2745,180 @@ void Drawable::draw()
 	}
 }
 
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature smooth movement (Generals Hypersonic D-309). Model: TheSuperHackers draft PR #2598 "Decouple
+// visual render from projectile's logic position" (mirelle7), which blends the yaw only and replaces
+// getTransformMatrix() for everyone. Here the blend is draw-only (a local copy in draw()), covers the full rotation
+// (missiles and drones pitch) and is fed by the object itself. A drawable that was not drawn in the previous logic frame
+// (off screen, hidden, fogged) is not blended in the logic frame it reappears in (draw()).
+//-------------------------------------------------------------------------------------------------
+void Drawable::noteLogicTransformChange( const Matrix3D *oldMtx )
+{
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if( m_interpFrame == now )
+		return;	// only the first change of a logic frame: oldMtx is then the previous frame's end
+	// the first change ever is the creation (from the default transform): nothing to blend from
+	m_interpBlend = ( m_interpFrame != ~0u );
+	m_interpFrame = now;
+	m_interpPrevMtx = *oldMtx;
+}
+
+static UnsignedInt s_blendedDrawCount = 0;	///< D-309: client statistic only
+
+UnsignedInt Drawable::getBlendedDrawCount()
+{
+	return s_blendedDrawCount;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::getDrawnBlendFactor( Real &t, Bool *slerpRotation ) const
+{
+	// Moved in the last logic step? (m_interpFrame is the frame number while that step ran; the logic then advanced)
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if( !m_interpBlend || m_object == nullptr || m_interpFrame + 1 != now )
+		return FALSE;
+	if( m_interpSkipFrame == now )
+		return FALSE;	// reappeared in this logic frame (see draw())
+	if( m_interpDeathFrame == now )
+		return FALSE;	// died in this logic frame (see draw())
+	if( !TheFramePacer->isDrawingBetweenLogicFrames() )
+		return FALSE;	// drawing at the logic rate (30 / 30): as before
+
+	const Real phase = TheFramePacer->getLogicFramePhase();
+	if( phase >= 1.0f )
+		return FALSE;
+	t = phase > 0.0f ? phase : 0.0f;
+
+	// a jump (teleport, placement, exit from a container) is drawn at once, as before. 200 per logic frame = 6000
+	// per second, above anything that flies (our fastest missiles move about 70 per frame)
+	const Matrix3D &mtx = *getTransformMatrix();
+	const Vector3 step = mtx.Get_Translation() - m_interpPrevMtx.Get_Translation();
+	const Real JUMP = 200.0f;
+	if( step.Length2() > JUMP * JUMP )
+		return FALSE;
+
+	// rotation: identical (most frames of a straight move) -> keep it; otherwise the shortest arc between the two
+	Bool sameRotation = TRUE;
+	for( Int row = 0; row < 3 && sameRotation; ++row )
+		for( Int col = 0; col < 3; ++col )
+			if( m_interpPrevMtx[ row ][ col ] != mtx[ row ][ col ] )
+			{
+				sameRotation = FALSE;
+				break;
+			}
+
+	Bool slerp = FALSE;
+	if( !sameRotation )
+	{
+		// only rigid transforms (unit axes); anything scaled keeps its current rotation
+		Bool rigid = TRUE;
+		for( Int axis = 0; axis < 3 && rigid; ++axis )
+		{
+			const Real a = m_interpPrevMtx[0][axis] * m_interpPrevMtx[0][axis] + m_interpPrevMtx[1][axis] * m_interpPrevMtx[1][axis]
+				+ m_interpPrevMtx[2][axis] * m_interpPrevMtx[2][axis];
+			const Real b = mtx[0][axis] * mtx[0][axis] + mtx[1][axis] * mtx[1][axis] + mtx[2][axis] * mtx[2][axis];
+			if( fabs( a - 1.0f ) > 0.02f || fabs( b - 1.0f ) > 0.02f )
+				rigid = FALSE;
+		}
+		if( rigid )
+		{
+			const Quaternion q0 = Build_Quaternion( m_interpPrevMtx );
+			const Quaternion q1 = Build_Quaternion( mtx );
+			const Real dot = fabs( q0.X * q1.X + q0.Y * q1.Y + q0.Z * q1.Z + q0.W * q1.W );
+			// more than a 90 degree turn in one logic frame is a reset (set orientation): the whole unit, and everything
+			// drawn with it, at once (Codex)
+			if( dot < 0.7071f )
+				return FALSE;
+			slerp = TRUE;
+		}
+	}
+	if( slerpRotation != nullptr )
+		*slerpRotation = slerp;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::getDrawnOffset( Coord3D &offset, Real *blendT ) const
+{
+	offset.zero();
+	if( TheGameLogic->isInGameLogicUpdate() )
+		return FALSE;	// never a drawn value inside the logic update (a laser set up by a weapon, ...)
+	Real t;
+	if( !getDrawnBlendFactor( t ) )
+		return FALSE;
+	// the drawn translation is from + (to - from) * t, so it is (from - to) * (1 - t) away from the logic one
+	const Vector3 from = m_interpPrevMtx.Get_Translation();
+	const Vector3 to = getTransformMatrix()->Get_Translation();
+	const Real back = 1.0f - t;
+	if( blendT != nullptr )
+		*blendT = t;
+	offset.x = ( from.X - to.X ) * back;
+	offset.y = ( from.Y - to.Y ) * back;
+	offset.z = ( from.Z - to.Z ) * back;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::getRenderLag( Matrix3D &delta ) const
+{
+	if( !m_renderHeldValid || TheGameLogic->isInGameLogicUpdate() || !TheFramePacer->isDrawingBetweenLogicFrames() )
+		return FALSE;
+	// this frame's drawn transform, as draw() will compute it (position and rotation, Codex)
+	Matrix3D drawn = *getTransformMatrix();
+	calcDrawnTransform( drawn, FALSE );
+	Bool same = TRUE;
+	for( Int row = 0; row < 3 && same; ++row )
+		for( Int col = 0; col < 4; ++col )
+			if( drawn[ row ][ col ] != m_renderHeldMtx[ row ][ col ] )
+			{
+				same = FALSE;
+				break;
+			}
+	if( same )
+		return FALSE;
+	Matrix3D heldInverse;
+	m_renderHeldMtx.Get_Inverse( heldInverse );
+	Matrix3D::Multiply( drawn, heldInverse, &delta );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::addDrawnOffset( Coord3D &pos ) const
+{
+	Coord3D offset;
+	if( getDrawnOffset( offset ) )
+		pos.add( offset );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::calcDrawnTransform( Matrix3D &mtx, Bool countDraw ) const
+{
+	// mtx is a copy of this drawable's transform (draw())
+	Real t;
+	Bool slerp = FALSE;
+	if( !getDrawnBlendFactor( t, &slerp ) )
+		return FALSE;
+
+	const Vector3 from = m_interpPrevMtx.Get_Translation();
+	const Vector3 to = mtx.Get_Translation();
+	const Vector3 step = to - from;
+
+	if( slerp )
+	{
+		const Quaternion q0 = Build_Quaternion( m_interpPrevMtx );
+		const Quaternion q1 = Build_Quaternion( mtx );
+		Quaternion q;
+		Slerp( q, q0, q1, t );
+		q.Normalize();
+		Build_Matrix3D( q, mtx );
+	}
+
+	mtx.Set_Translation( from + step * t );
+	if( countDraw )
+		++s_blendedDrawCount;
+	return TRUE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Compute the health bar region based on the health of the object and the
 	* zoom level of the camera */
@@ -2687,6 +2936,7 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 
 	Coord3D p;
 	obj->getHealthBoxPosition(p);
+	draw->addDrawnOffset( p );	// Hypersonic (D-309 step 2): with the drawn unit
 	ICoord2D screenCenter;
 	if( !TheTacticalView->worldToScreen( &p, &screenCenter ) )
 		return FALSE;
@@ -2904,6 +3154,7 @@ void Drawable::drawAmmo( const IRegion2D *healthBarRegion )
 
 	ICoord2D screenCenter;
 	Coord3D pos = *obj->getPosition();
+	addDrawnOffset( pos );	// Hypersonic (D-309 step 2): with the drawn unit
 	pos.x += TheGlobalData->m_ammoPipWorldOffset.x;
 	pos.y += TheGlobalData->m_ammoPipWorldOffset.y;
 	pos.z += TheGlobalData->m_ammoPipWorldOffset.z + obj->getGeometryInfo().getMaxHeightAbovePosition();
@@ -2971,6 +3222,7 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 
 	ICoord2D screenCenter;
 	Coord3D pos = *obj->getPosition();
+	addDrawnOffset( pos );	// Hypersonic (D-309 step 2): with the drawn unit
 	pos.x += TheGlobalData->m_containerPipWorldOffset.x;
 	pos.y += TheGlobalData->m_containerPipWorldOffset.y;
 	pos.z += TheGlobalData->m_containerPipWorldOffset.z + obj->getGeometryInfo().getMaxHeightAbovePosition();
@@ -3155,6 +3407,7 @@ void Drawable::drawUIText()
 		Coord3D p;
 		ICoord2D screenCenter;
 		obj->getHealthBoxPosition(p);
+		addDrawnOffset( p );	// Hypersonic (D-309 step 2): with the drawn unit
 		if( ! TheTacticalView->worldToScreen( &p, &screenCenter ) )
 			return;
 
@@ -3686,6 +3939,7 @@ void Drawable::drawConstructPercent( const IRegion2D *healthBarRegion )
 	ICoord2D screen;
 	Coord3D pos;
 	getDrawableGeometryInfo().getCenterPosition(*getPosition(), pos);
+	addDrawnOffset( pos );	// Hypersonic (D-309 step 2): with the drawn unit
 
 	// convert drawable center position to screen coords
 	TheTacticalView->worldToScreen( &pos, &screen );
@@ -3713,6 +3967,7 @@ void Drawable::drawCaption( const IRegion2D *healthBarRegion )
 	ICoord2D screen;
 	Coord3D pos;
 	getDrawableGeometryInfo().getCenterPosition(*getPosition(), pos);
+	addDrawnOffset( pos );	// Hypersonic (D-309 step 2): with the drawn unit
 
 	// convert drawable center position to screen coords
 	TheTacticalView->worldToScreen( &pos, &screen );
@@ -3775,6 +4030,7 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 	Coord3D p;
 	ICoord2D screenCenter;
 	obj->getHealthBoxPosition(p);
+	addDrawnOffset( p );	// Hypersonic (D-309 step 2): with the drawn unit
 	if( !TheTacticalView->worldToScreen( &p, &screenCenter ) )
 		return;
 
@@ -4180,6 +4436,10 @@ void Drawable::setPosition(const Coord3D *pos)
 //-------------------------------------------------------------------------------------------------
 void Drawable::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle)
 {
+	// Hypersonic (D-309): the draw modules put the logic transform into their render objects now (see getRenderLag)
+	m_renderHeldMtx = *getTransformMatrix();
+	m_renderHeldValid = TRUE;
+
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
 	{
 		(*dm)->reactToTransformChange(oldMtx, oldPos, oldAngle);
@@ -4632,6 +4892,9 @@ void Drawable::setDrawableHidden( Bool hidden )
 	{
 		m_hidden = hidden;
 		updateHiddenStatus();
+		// Hypersonic @feature (D-309): hidden or shown, the next logic move starts a new blend pair (no blend for it)
+		m_interpFrame = ~0u;
+		m_interpBlend = FALSE;
 	}
 }
 
