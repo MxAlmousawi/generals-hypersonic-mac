@@ -33,12 +33,14 @@
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
 #include "Common/FramePacer.h"
+#include "Common/HangWatch.h"
 #include "Common/Radar.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Team.h"
 #include "Common/PlayerList.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "GameLogic/HypersonicScenario.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
 #include "Common/MessageStream.h"
@@ -263,6 +265,10 @@ GameEngine::GameEngine()
 //-------------------------------------------------------------------------------------------------
 GameEngine::~GameEngine()
 {
+	// Hypersonic @feature (D-049) dev test harness
+	delete TheHypersonicScenario;
+	TheHypersonicScenario = nullptr;
+
 	//extern std::vector<std::string>	preloadTextureNamesGlobalHack;
 	//preloadTextureNamesGlobalHack.clear();
 
@@ -458,6 +464,9 @@ void GameEngine::init()
 		// Mods must be mounted before GameData.ini is loaded, or the mod's GameData.ini is ignored.
 		CommandLine::parseCommandLineForModInit();
 		TheArchiveFileSystem->loadMods();
+		// Hypersonic @bugfix (D-145) the mod archive is mounted after files were probed: drop the cached answers
+		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
+			TheFileSystem->clearFileExistenceCache();
 
 		DEBUG_ASSERTCRASH(TheWritableGlobalData,("TheWritableGlobalData expected to be created"));
 	initSubsystem(TheWritableGlobalData, "TheWritableGlobalData", TheWritableGlobalData, &xferCRC, "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
@@ -465,6 +474,9 @@ void GameEngine::init()
 
 	// GeneralsX @feature felipebraz 08/06/2026 Auto-create SagePatch.ini in user data dir with defaults.
 	// This replaces the run.sh copy approach with engine-managed defaults.
+	// Hypersonic @feature (D-310) not with a -mod archive: the mod's GameData (camera 550, D-145) and its own Frame
+	// Rate option (D-309: FramesPerSecondLimit stays the 30 Hz game speed) must not be overwritten by these defaults.
+	if (TheGlobalData->m_modBIG.isEmpty() && TheGlobalData->m_modDir.isEmpty())
 	{
 		static const char *const USER_GAME_DATA_INI_PATH = "Data\\INI\\GameData.ini";
 
@@ -564,6 +576,11 @@ void GameEngine::init()
 
 		// special-case: parse command-line parameters after loading global data
 		CommandLine::parseCommandLineForEngineInit();
+
+		// Hypersonic @feature (D-134) the mod archive (mounted above, D-145) changes which skirmish scripts win over
+		// the loose retail ones: hash the scripts the game will really use.
+		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
+			TheWritableGlobalData->recomputeExeCRC();
 
 		// doesn't require resets so just create a single instance here.
 		TheGameLODManager = MSGNEW("GameEngineSubsystem") GameLODManager;
@@ -784,6 +801,12 @@ void GameEngine::init()
 		}
 
 		TheFramePacer->setFramesPerSecondLimit(TheGlobalData->m_framesPerSecondLimit);
+		// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): its own value in the pacer,
+		// never m_framesPerSecondLimit (LAN pacing, skirmish/replay setup read that)
+		{
+			OptionPreferences optionPref;
+			TheFramePacer->setRenderFrameRate(optionPref.getFrameRate());
+		}
 
 		TheAudio->setOn(TheGlobalData->m_audioOn && TheGlobalData->m_musicOn, AudioAffect_Music);
 		TheAudio->setOn(TheGlobalData->m_audioOn && TheGlobalData->m_soundsOn, AudioAffect_Sound);
@@ -990,7 +1013,9 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 	const Bool enabled = TheFramePacer->isLogicTimeScaleEnabled();
 	const Int maxRenderFps = TheFramePacer->getActualFramesPerSecondLimit();
 
-	if (useFastMode || !enabled || logicTimeScaleFps >= maxRenderFps)
+	// Hypersonic @bugfix (D-309, D-310) with the Frame Rate option drawing faster than the game speed, a disabled logic
+	// time scale still steps the logic at the game speed (getActualLogicTimeScaleFps), not once per drawn frame
+	if (useFastMode || (!enabled && !TheFramePacer->isRenderFrameRateRaised()) || logicTimeScaleFps >= maxRenderFps)
 	{
 		// Logic time scale is uncapped or larger equal Render FPS. Update straight away.
 		return true;
@@ -1026,16 +1051,22 @@ void GameEngine::update()
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.
 			VERIFY_CRC
 
+			// Hypersonic @feature (D-274) The stage markers name the part of a frame in a hang report.
+			HangWatch::setStage(HangWatch::Stage_Radar);
 			TheRadar->UPDATE();
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
+			HangWatch::setStage(HangWatch::Stage_Audio);
 			TheAudio->UPDATE();
+			HangWatch::setStage(HangWatch::Stage_Client);
 			TheGameClient->UPDATE();
+			HangWatch::setStage(HangWatch::Stage_Messages);
 			TheMessageStream->propagateMessages();
 
 			if (TheNetwork != nullptr)
 			{
+				HangWatch::setStage(HangWatch::Stage_Network);
 				TheNetwork->UPDATE();
 			}
 
@@ -1064,10 +1095,12 @@ void GameEngine::update()
 				if (TheFramePacer->isGameHalted())
 					break;
 			}
+			HangWatch::setStage(HangWatch::Stage_Logic);
 			TheGameLogic->UPDATE();
 
 			if (!TheFramePacer->isTimeFrozen())
 			{
+				HangWatch::setStage(HangWatch::Stage_ClientStep);
 				TheGameClient->step();
 			}
 			if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
@@ -1092,6 +1125,7 @@ void GameEngine::executeFrame()
 
 	//if (TheGlobalData->m_vTune)
 	{
+		HangWatch_mainLoopTick(); // Hypersonic @feature (D-274)
 #ifdef PERF_TIMERS
 		PerfGather::resetAll();
 #endif
@@ -1180,6 +1214,8 @@ void GameEngine::execute()
 	{
 		executeFrame();
 	}
+
+	HangWatch::beginLongWork(); // Hypersonic @feature (D-274) Shutting down can take a while.
 }
 
 /** -----------------------------------------------------------------------------------------------

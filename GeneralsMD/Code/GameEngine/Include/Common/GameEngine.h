@@ -110,6 +110,10 @@ protected:
 
 	Bool m_quitting; ///< true when we need to quit the game
 	Bool m_isActive; ///< app has OS focus.
+
+public:
+	// Hypersonic (Generals Hypersonic D-309), as in TheSuperHackers draft PR #2598: FramePacer's logic frame phase
+	Real getLogicTimeAccumulator() const { return m_logicTimeAccumulator; }
 };
 
 // GeneralsX @bugfix fbraz3 12/03/2026 Restore inline definitions lost during upstream merge conflict resolution

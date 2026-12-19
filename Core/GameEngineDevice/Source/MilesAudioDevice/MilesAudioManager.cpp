@@ -38,6 +38,7 @@
 /*		7/18/2002 : Initial creation                                           */
 /*---------------------------------------------------------------------------*/
 
+#include <mmsystem.h>	// Hypersonic (D-186): timeGetTime for fadeOutAudioEvent
 #include "Lib/BaseType.h"
 #include "MilesAudioDevice/MilesAudioManager.h"
 
@@ -45,6 +46,7 @@
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/AudioRequest.h"
 #include "Common/AudioSettings.h"
+#include "Common/HangWatch.h"
 #include "Common/AsciiString.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/FileSystem.h"
@@ -467,9 +469,16 @@ void MilesAudioManager::update()
 {
 	AudioManager::update();
 	setDeviceListenerPosition();
+	// Hypersonic @feature (D-274) Plain stores on the main thread: where in the audio update a hang report stopped, and the cache numbers.
+	HangWatch::setStage(HangWatch::Stage_AudioRequests);
 	processRequestList();
+	HangWatch::setStage(HangWatch::Stage_AudioPlaying);
 	processPlayingList();
+	HangWatch::setStage(HangWatch::Stage_AudioFading);
 	processFadingList();
+	HangWatch::setStage(HangWatch::Stage_AudioRelease);
+	m_audioCache->releaseEvictedFiles();
+	HangWatch::noteAudioCache(m_audioCache->getCurrentlyUsedSize(), m_audioCache->getMaxSize());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -998,6 +1007,65 @@ void MilesAudioManager::killAudioEventImmediately( AudioHandle audioEvent )
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-186): fade a playing 2D or 3D sound out over `milliseconds`, then stop it (processPlayingList
+// lowers its volume each update; a 3D sound keeps following its object). Still a pending request, a stream, or 0 ms:
+// stopped at once as killAudioEventImmediately.
+void MilesAudioManager::fadeOutAudioEvent( AudioHandle audioEvent, UnsignedInt milliseconds )
+{
+	if( milliseconds > 0 )
+	{
+		std::list<PlayingAudio *>::iterator it;
+		for( it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); it++ )
+		{
+			PlayingAudio *playing = (*it);
+			if( playing->m_audioEventRTS->getPlayingHandle() == audioEvent )
+			{
+				if( playing->m_fadeOutMs == 0 )
+				{
+					playing->m_fadeOutStartMs = timeGetTime();
+					playing->m_fadeOutMs = milliseconds;
+				}
+				return;
+			}
+		}
+		for( it = m_playingSounds.begin(); it != m_playingSounds.end(); it++ )
+		{
+			PlayingAudio *playing = (*it);
+			if( playing->m_audioEventRTS->getPlayingHandle() == audioEvent )
+			{
+				if( playing->m_fadeOutMs == 0 )
+				{
+					playing->m_fadeOutStartMs = timeGetTime();
+					playing->m_fadeOutMs = milliseconds;
+				}
+				return;
+			}
+		}
+	}
+	killAudioEventImmediately( audioEvent );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-186): the volume of a sound fading out (fadeOutAudioEvent); TRUE once it has been stopped.
+Bool MilesAudioManager::updateFadeOut( PlayingAudio *playing )
+{
+	if( playing->m_fadeOutMs == 0 )
+		return FALSE;
+	const UnsignedInt elapsed = timeGetTime() - playing->m_fadeOutStartMs;
+	if( elapsed >= playing->m_fadeOutMs )
+	{
+		stopPlayingAudio( playing );
+		return TRUE;
+	}
+	const Real volume = getEffectiveVolume( playing->m_audioEventRTS.Peek() ) * ( 1.0f - (Real)elapsed / (Real)playing->m_fadeOutMs );
+	if( playing->m_type == PAT_3DSample )
+		AIL_set_3D_sample_volume( playing->m_3DSample, volume );
+	else if( playing->m_type == PAT_Sample )
+		AIL_set_sample_volume_pan( playing->m_sample, volume, 0.5f );
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 void MilesAudioManager::pauseAudioEvent( AudioHandle handle )
 {
 	// pause audio
@@ -1222,6 +1290,8 @@ void MilesAudioManager::stopAllAudioImmediately()
 	}
 
 	m_audioForcePlayed.clear();
+
+	m_audioCache->releaseEvictedFiles();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2320,6 +2390,8 @@ void MilesAudioManager::processPlayingList()
 		{
 			adjustPlayingVolume(playing);
 		}
+
+		updateFadeOut(playing);	// Hypersonic @feature (D-186)
 	}
 
 	for (it = m_playing3DSounds.begin(); it != m_playing3DSounds.end(); ++it) {
@@ -2339,6 +2411,9 @@ void MilesAudioManager::processPlayingList()
 		{
 			adjustPlayingVolume(playing);
 		}
+
+		if (updateFadeOut(playing))	// Hypersonic @feature (D-186): faded out and stopped
+			continue;
 
 		const Coord3D *pos = getCurrentPositionFromEvent(playing->m_audioEventRTS.Peek());
 		if (pos)
@@ -3055,14 +3130,17 @@ U32 AILCALLBACK streamingFileRead(void *file_handle, void *buffer, U32 bytes)
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-AudioFileCache::AudioFileCache() : m_maxSize(0), m_currentlyUsedSize(0), m_mutexName("AudioFileCacheMutex")
+AudioFileCache::AudioFileCache() : m_maxSize(0), m_currentlyUsedSize(0), m_evictedSize(0), m_mutexName("AudioFileCacheMutex")
 {
 	m_mutex = CreateMutex(nullptr, FALSE, m_mutexName);
+	m_readMutex = CreateMutex(nullptr, FALSE, "AudioFileReadMutex");
 }
 
 //-------------------------------------------------------------------------------------------------
 AudioFileCache::~AudioFileCache()
 {
+	OpenAudioFileList filesToFree;
+	std::list<const void *> filesToStop;
 	{
 		ScopedMutex mut(m_mutex);
 
@@ -3071,23 +3149,32 @@ AudioFileCache::~AudioFileCache()
 		for ( it = m_openFiles.begin(); it != m_openFiles.end(); ++it ) {
 			if (it->second.m_openCount > 0) {
 				DEBUG_CRASH(("Sample '%s' is still playing, and we're trying to quit.", it->second.m_eventInfo->m_audioName.str()));
+				filesToStop.push_back(it->second.m_file);
 			}
 
-			releaseOpenAudioFile(&it->second);
-			// Don't erase it from the map, cause it makes this whole process way more complicated, and
-			// we're about to go away anyways.
+			filesToFree.push_back(it->second);
 		}
+		m_openFiles.clear();
+
+		OpenAudioFileList::iterator eit;
+		for ( eit = m_evictedFiles.begin(); eit != m_evictedFiles.end(); ++eit ) {
+			if (eit->m_openCount > 0) {
+				filesToStop.push_back(eit->m_file);
+			}
+		}
+		filesToFree.splice(filesToFree.end(), m_evictedFiles);
 	}
 
+	stopSamplesUsingFiles(filesToStop);
+	freeOpenAudioFiles(filesToFree);
+
 	CloseHandle(m_mutex);
+	CloseHandle(m_readMutex);
 }
 
 //-------------------------------------------------------------------------------------------------
 void *AudioFileCache::openFile( AudioEventRTS *eventToOpenFrom )
 {
-	// Protect the entire openFile function
-	ScopedMutex mut(m_mutex);
-
 	AsciiString strToFind;
 	switch (eventToOpenFrom->getNextPlayPortion())
 	{
@@ -3104,23 +3191,35 @@ void *AudioFileCache::openFile( AudioEventRTS *eventToOpenFrom )
 			return nullptr;
 	}
 
-	OpenFilesHash::iterator it;
-	it = m_openFiles.find(strToFind);
+	{
+		ScopedMutex mut(m_mutex);
 
-	if (it != m_openFiles.end()) {
-		++it->second.m_openCount;
-		return it->second.m_file;
+		OpenFilesHash::iterator it;
+		it = m_openFiles.find(strToFind);
+
+		if (it != m_openFiles.end()) {
+			++it->second.m_openCount;
+			return it->second.m_file;
+		}
 	}
 
 	// Couldn't find the file, so actually open it.
-	File *file = TheFileSystem->openFile(strToFind.str());
-	if (!file) {
-		DEBUG_ASSERTLOG(strToFind.isEmpty(), ("Missing Audio File: '%s'", strToFind.str()));
-		return nullptr;
-	}
+	// TheSuperHackers @bugfix arcticdolphin 28/10/2026 Reading and decoding happen without the mutex, Miles calls closeFile while holding its own lock.
+	UnsignedInt fileSize;
+	char* buffer;
+	{
+		// Files in the same archive share one handle, so seek and read must not interleave.
+		ScopedMutex readMut(m_readMutex);
 
-	UnsignedInt fileSize = file->size();
-	char* buffer = file->readEntireAndClose();
+		File *file = TheFileSystem->openFile(strToFind.str());
+		if (!file) {
+			DEBUG_ASSERTLOG(strToFind.isEmpty(), ("Missing Audio File: '%s'", strToFind.str()));
+			return nullptr;
+		}
+
+		fileSize = file->size();
+		buffer = file->readEntireAndClose();
+	}
 
 	OpenAudioFile openedAudioFile;
 	openedAudioFile.m_eventInfo = eventToOpenFrom->getAudioEventInfo();
@@ -3159,18 +3258,41 @@ void *AudioFileCache::openFile( AudioEventRTS *eventToOpenFrom )
 	}
 
 	openedAudioFile.m_fileSize = fileSize;
-	m_currentlyUsedSize += openedAudioFile.m_fileSize;
-	if (m_currentlyUsedSize > m_maxSize) {
-		// We need to free some samples, or we're not going to be able to play this sound.
-		if (!freeEnoughSpaceForSample(openedAudioFile)) {
-			m_currentlyUsedSize -= openedAudioFile.m_fileSize;
-			releaseOpenAudioFile(&openedAudioFile);
-			return nullptr;
+
+	void *result = openedAudioFile.m_file;
+	OpenAudioFileList filesToFree;
+	{
+		ScopedMutex mut(m_mutex);
+
+		OpenFilesHash::iterator it;
+		it = m_openFiles.find(strToFind);
+
+		if (it != m_openFiles.end()) {
+			// Another thread opened the file in the meantime, use that one.
+			++it->second.m_openCount;
+			result = it->second.m_file;
+			openedAudioFile.m_openCount = 0;
+			filesToFree.push_back(openedAudioFile);
+		} else {
+			m_currentlyUsedSize += openedAudioFile.m_fileSize;
+			if (m_currentlyUsedSize > m_maxSize) {
+				// We need to free some samples, or we're not going to be able to play this sound.
+				if (!freeEnoughSpaceForSample(openedAudioFile, filesToFree)) {
+					m_currentlyUsedSize -= openedAudioFile.m_fileSize;
+					openedAudioFile.m_openCount = 0;
+					filesToFree.push_back(openedAudioFile);
+					result = nullptr;
+				}
+			}
+
+			if (result) {
+				m_openFiles[strToFind] = openedAudioFile;
+			}
 		}
 	}
 
-	m_openFiles[strToFind] = openedAudioFile;
-	return openedAudioFile.m_file;
+	freeOpenAudioFiles(filesToFree);
+	return result;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3190,6 +3312,14 @@ void AudioFileCache::closeFile( void *fileToClose )
 			return;
 		}
 	}
+
+	OpenAudioFileList::iterator eit;
+	for ( eit = m_evictedFiles.begin(); eit != m_evictedFiles.end(); ++eit ) {
+		if ( eit->m_file == fileToClose ) {
+			--eit->m_openCount;
+			return;
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3202,28 +3332,79 @@ void AudioFileCache::setMaxSize( UnsignedInt size )
 }
 
 //-------------------------------------------------------------------------------------------------
-void AudioFileCache::releaseOpenAudioFile( OpenAudioFile *fileToRelease )
+void AudioFileCache::releaseEvictedFiles()
 {
-	if (fileToRelease->m_openCount > 0) {
-		// This thing needs to be terminated IMMEDIATELY.
-		TheAudio->closeAnySamplesUsingFile(fileToRelease->m_file);
+	std::list<const void *> filesToStop;
+	{
+		ScopedMutex mut(m_mutex);
+
+		OpenAudioFileList::iterator it;
+		for ( it = m_evictedFiles.begin(); it != m_evictedFiles.end(); ++it ) {
+			if (it->m_openCount > 0) {
+				filesToStop.push_back(it->m_file);
+			}
+		}
 	}
 
-	if (fileToRelease->m_file) {
-		if (fileToRelease->m_compressed) {
-			// Files read in via AIL_decompress_ADPCM must be freed with AIL_mem_free_lock.
-			AIL_mem_free_lock(fileToRelease->m_file);
-		} else {
-			// Otherwise, we read it, we own it, blow it away.
-			delete [] fileToRelease->m_file;
+	// These things need to be terminated IMMEDIATELY.
+	stopSamplesUsingFiles(filesToStop);
+
+	OpenAudioFileList filesToFree;
+	{
+		ScopedMutex mut(m_mutex);
+
+		OpenAudioFileList::iterator it = m_evictedFiles.begin();
+		while (it != m_evictedFiles.end()) {
+			if (it->m_openCount == 0) {
+				m_evictedSize -= it->m_fileSize;
+				filesToFree.push_back(*it);
+				it = m_evictedFiles.erase(it);
+			} else {
+				++it;
+			}
 		}
-		fileToRelease->m_file = nullptr;
-		fileToRelease->m_eventInfo = nullptr;
+	}
+
+	freeOpenAudioFiles(filesToFree);
+}
+
+//-------------------------------------------------------------------------------------------------
+void AudioFileCache::stopSamplesUsingFiles( const std::list<const void *>& filesToStop )
+{
+	std::list<const void *>::const_iterator it;
+	for ( it = filesToStop.begin(); it != filesToStop.end(); ++it ) {
+		TheAudio->closeAnySamplesUsingFile(*it);
 	}
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool AudioFileCache::freeEnoughSpaceForSample(const OpenAudioFile& sampleThatNeedsSpace)
+void AudioFileCache::freeOpenAudioFile( OpenAudioFile *fileToFree )
+{
+	if (fileToFree->m_file) {
+		if (fileToFree->m_compressed) {
+			// Files read in via AIL_decompress_ADPCM must be freed with AIL_mem_free_lock.
+			AIL_mem_free_lock(fileToFree->m_file);
+		} else {
+			// Otherwise, we read it, we own it, blow it away.
+			delete [] fileToFree->m_file;
+		}
+		fileToFree->m_file = nullptr;
+		fileToFree->m_eventInfo = nullptr;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void AudioFileCache::freeOpenAudioFiles( OpenAudioFileList& filesToFree )
+{
+	OpenAudioFileList::iterator it;
+	for ( it = filesToFree.begin(); it != filesToFree.end(); ++it ) {
+		freeOpenAudioFile(&*it);
+	}
+	filesToFree.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool AudioFileCache::freeEnoughSpaceForSample(const OpenAudioFile& sampleThatNeedsSpace, OpenAudioFileList& filesToFree)
 {
 
 	Int spaceRequired = m_currentlyUsedSize - m_maxSize;
@@ -3274,7 +3455,13 @@ Bool AudioFileCache::freeEnoughSpaceForSample(const OpenAudioFile& sampleThatNee
 	for (ait = filesToClose.begin(); ait != filesToClose.end(); ++ait) {
 		OpenFilesHashIt itToErase = m_openFiles.find(*ait);
 		if (itToErase != m_openFiles.end()) {
-			releaseOpenAudioFile(&itToErase->second);
+			if (itToErase->second.m_openCount > 0) {
+				HangWatch::countInUseEviction(); // Hypersonic @feature (D-274)
+				m_evictedFiles.push_back(itToErase->second);
+				m_evictedSize += itToErase->second.m_fileSize;
+			} else {
+				filesToFree.push_back(itToErase->second);
+			}
 			m_currentlyUsedSize -= itToErase->second.m_fileSize;
 			m_openFiles.erase(itToErase);
 		}

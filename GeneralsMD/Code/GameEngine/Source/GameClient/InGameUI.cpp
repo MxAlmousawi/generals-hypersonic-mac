@@ -56,6 +56,7 @@
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Diplomacy.h"
 #include "GameClient/Eva.h"
+#include "GameLogic/HypersonicScenario.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Drawable.h"
@@ -3943,7 +3944,14 @@ void InGameUI::postDraw()
                     {
                       if ( localPlayer == owningObject->getControllingPlayer() )
                       {
-                        TheEva->setShouldPlay(EVA_SuperweaponReady_Own_ScudStorm);
+                        // Hypersonic @feature (D-163) a SCUD-Storm-type power may name its owner's "ready" event
+                        // (Khorramshahr: a short alert, not "SCUD Storm ready"); a real SCUD Storm keeps the stock one
+                        const AsciiString &readyName = module->getSpecialPowerTemplate()->getEvaReadyOwn();
+                        EvaMessage readyMsg = readyName.isNotEmpty() ? Eva::nameToMessage( readyName ) : EVA_Invalid;
+                        TheEva->setShouldPlay( readyMsg != EVA_Invalid ? readyMsg : EVA_SuperweaponReady_Own_ScudStorm );
+                        if( TheHypersonicScenario )
+                          TheHypersonicScenario->noteAI( "EVA ready %s (own): %s", module->getSpecialPowerTemplate()->getName().str(),
+                            Eva::messageToName( readyMsg != EVA_Invalid ? readyMsg : EVA_SuperweaponReady_Own_ScudStorm ).str() );
                       }
                       else if ( localPlayer->getRelationship(owningObject->getTeam()) != ENEMIES )
                       {
@@ -3952,7 +3960,10 @@ void InGameUI::postDraw()
                       }
                       else
                       {
-                        TheEva->setShouldPlay(EVA_SuperweaponReady_Enemy_ScudStorm);
+                        // Hypersonic @feature (D-232) the Khorramshahr names its enemies' "ready" event too
+                        const AsciiString &enemyName = module->getSpecialPowerTemplate()->getEvaReadyEnemy();
+                        EvaMessage enemyMsg = enemyName.isNotEmpty() ? Eva::nameToMessage( enemyName ) : EVA_Invalid;
+                        TheEva->setShouldPlay( enemyMsg != EVA_Invalid ? enemyMsg : EVA_SuperweaponReady_Enemy_ScudStorm );
                       }
                     }
                   }
@@ -6241,6 +6252,9 @@ void InGameUI::drawRenderFps(Int &x, Int &y)
 	if (TheGlobalData->m_useFpsLimit)
 	{
 		renderFpsLimit = (UnsignedInt)TheFramePacer->getFramesPerSecondLimit();
+		// Hypersonic @feature (Generals Hypersonic D-309): show the Frame Rate option's draw limit when it raises it
+		if (TheFramePacer->isRenderFrameRateRaised())
+			renderFpsLimit = (UnsignedInt)TheFramePacer->getRenderFrameRate();
 	}
 	if (renderFpsLimit != m_lastRenderFpsLimit)
 	{

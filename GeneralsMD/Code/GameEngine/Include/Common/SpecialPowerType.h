@@ -128,6 +128,22 @@ enum SpecialPowerType CPP_11(: Int)
 
 	SPECIAL_BATTLESHIP_BOMBARDMENT,
 
+	// Hypersonic @feature Launch facility side-bar buttons, one per munition type (MunitionLaunchPower, D-039).
+	SPECIAL_MUNITION_LAUNCH_1,
+	SPECIAL_MUNITION_LAUNCH_2,
+	SPECIAL_MUNITION_LAUNCH_3,
+	SPECIAL_MUNITION_LAUNCH_4,
+	SPECIAL_MUNITION_LAUNCH_5,
+	SPECIAL_MUNITION_LAUNCH_6,
+	SPECIAL_MUNITION_LAUNCH_7,	// Hypersonic @feature (D-245) Qadr cluster missile
+	SPECIAL_MUNITION_LAUNCH_8,	// Hypersonic @feature (D-300) Gaza: launched from the Drone Facility's storage to a spot
+
+	// Hypersonic (D-300, Codex review): the D-246 Gaza abilities are gone; their names stay only so a save that has them
+	// in an object's special power mask still loads (BitFlags::xfer rejects an unknown name). Nothing uses them.
+	SPECIAL_IRAN_ALMAS_STRIKE,
+	SPECIAL_IRAN_GAZA_GUARD,
+	SPECIAL_IRAN_GAZA_RELEASE,
+
 	SPECIALPOWER_COUNT,
 	// don't forget to add new strings to SpecialPowerMaskType::s_bitNameList[]
 };

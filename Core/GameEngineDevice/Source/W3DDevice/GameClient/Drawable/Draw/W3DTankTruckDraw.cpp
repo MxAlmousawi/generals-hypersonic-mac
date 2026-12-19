@@ -46,6 +46,7 @@
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/GameClient/Module/W3DTankTruckDraw.h"
 #include "WW3D2/matinfo.h"
+#include "Common/FramePacer.h"	// Hypersonic (D-309 step 2)
 
 // TheSuperHackers @info Is disabled by default and therefore compatible with the Retail INI setups.
 #define SHOW_DEFAULT_TANK_DEBRIS (0)
@@ -527,8 +528,10 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 		const Real rotationFactor = getW3DTankTruckDrawModuleData()->m_rotationSpeedMultiplier;
 		const Real powerslideRotationAddition = getW3DTankTruckDrawModuleData()->m_powerslideRotationAddition * m_isPowersliding;
 
-		m_frontWheelRotation += rotationFactor*speed;
-		m_rearWheelRotation += rotationFactor*(speed+powerslideRotationAddition);
+		// Hypersonic @tweak (Generals Hypersonic D-309 step 2): per logic time, not per drawn frame (1 at 30 / 30: as before)
+		const Real drawStep = TheFramePacer->getDrawStepScale();
+		m_frontWheelRotation += rotationFactor*speed*drawStep;
+		m_rearWheelRotation += rotationFactor*(speed+powerslideRotationAddition)*drawStep;
 		m_frontWheelRotation = WWMath::Normalize_Angle(m_frontWheelRotation);
 		m_rearWheelRotation = WWMath::Normalize_Angle(m_rearWheelRotation);
 
@@ -717,7 +720,7 @@ void W3DTankTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 			//under certain situations when tank moved sideways.
 			for (Int i=0; i<m_treadCount; i++)
 			{
-				offset_u = pTread->m_materialSettings.customUVOffset.X - treadScrollSpeed;
+				offset_u = pTread->m_materialSettings.customUVOffset.X - treadScrollSpeed * TheFramePacer->getDrawStepScale();	// D-309 step 2
 				// ensure coordinates of offset are in [0, 1] range:
 				offset_u = offset_u - WWMath::Floorf(offset_u);
 				pTread->m_materialSettings.customUVOffset.Set(offset_u,0);

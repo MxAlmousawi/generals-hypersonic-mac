@@ -45,6 +45,7 @@
 #include "Common/GameMemory.h"
 #include "Common/Debug.h"
 #include "Common/OptionPreferences.h"
+#include "Common/WorkingDirectory.h"  // Hypersonic (D-310) the mod splash next to the binary
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
 #include "SDL3GameEngine.h"
 #include "SDL3Device/SDL3SplashScreen.h"
@@ -180,7 +181,7 @@ int main(int argc, char* argv[])
 		}
 		const GeneralsX::Graphics::GraphicsDriverCaps &gfxCaps = GeneralsX::Graphics::getActiveGraphicsDriverCaps();
 		TheSDL3Window = SDL_CreateWindow(
-			"Command & Conquer Generals: Zero Hour",
+			"Generals Hypersonic",	// Hypersonic (D-310)
 			1024, 768,  // Default resolution
 			windowFlags
 		);
@@ -210,7 +211,22 @@ int main(int argc, char* argv[])
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
 		if (gfxCaps.supportsSplashScreen) {
-			gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
+			// Hypersonic @feature (D-134, D-310) the mod's green splash sits next to the binary in the app bundle and
+			// wins over the retail one in the game folder, which the mod leaves untouched.
+			char splashPath[_MAX_PATH];
+			if (rts::WorkingDirectory::getExecutableDirectory(splashPath, ARRAY_SIZE(splashPath))
+				&& strlen(splashPath) + strlen("Install_Final.bmp") < ARRAY_SIZE(splashPath))
+			{
+				strcat(splashPath, "Install_Final.bmp");
+				FILE *splashFile = fopen(splashPath, "rb");
+				if (splashFile != nullptr)
+					fclose(splashFile);
+				else
+					strcpy(splashPath, "Install_Final.bmp");
+			}
+			else
+				strcpy(splashPath, "Install_Final.bmp");
+			gx::SDL3SplashScreen::show("Generals Hypersonic", splashPath);
 		}
 		}
 

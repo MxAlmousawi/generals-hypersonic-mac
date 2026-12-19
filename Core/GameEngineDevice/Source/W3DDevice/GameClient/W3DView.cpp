@@ -223,6 +223,8 @@ W3DView::W3DView()
 	//Enhancements from CNC3 WST 4/15/2003. JSC Integrated 5/20/03.
 	m_scriptedState = 0;
 	m_CameraArrivedAtWaypointOnPathFlag = false;	// Scripts for polling camera reached targets
+	m_freeCamera = false;							// Hypersonic @feature scenario free camera (D-272)
+	m_freeCameraLens = false;
 	m_isCameraSlaved = false;						// This is for 3DSMax camera playback
 	m_useRealZoomCam = false;						// true;	//WST 10/18/2002
 	m_shakerAngles.X =0.0f;							// Proper camera shake generator & sources
@@ -479,7 +481,10 @@ void W3DView::buildCameraTransform( Matrix3D *transform, const Vector3 &sourcePo
 
 	// build new camera transform
 	transform->Make_Identity();
-	transform->Look_At( sourcePos, targetPos, 0 );
+	if (m_freeCamera)	// Hypersonic @feature scenario free camera (D-272): can look up, unlike the pitch
+		transform->Look_At( m_freeCameraEye, m_freeCameraTarget, 0 );
+	else
+		transform->Look_At( sourcePos, targetPos, 0 );
 
 	//WST 11/12/2002 New camera shaker system
 	// TheSuperHackers @tweak The camera shaker is now decoupled from the render update.
@@ -875,7 +880,7 @@ void W3DView::updateCameraClipPlanes(const Matrix3D &transform)
 {
 	Real farZ;
 
-	if (TheGlobalData->m_drawEntireTerrain)
+	if (TheGlobalData->m_drawEntireTerrain || m_freeCamera)	// Hypersonic @feature (D-272): looking up, the terrain gives no far plane
 	{
 		farZ = 100000.0f;
 	}
@@ -1029,6 +1034,7 @@ void W3DView::set3DCameraLookAt(const Coord3D &pos, const Coord3D &dir, Real rol
 //-------------------------------------------------------------------------------------------------
 void W3DView::reset()
 {
+	setFreeCamera( nullptr, nullptr, 0.0f );	// Hypersonic @feature (D-272)
 	View::reset();
 
 	// Just in case...
@@ -1547,7 +1553,7 @@ void W3DView::update()
 			if (followFactor<0) {
 				followFactor = 0.05f;
 			} else {
-				followFactor += 0.05f;
+				followFactor += 0.05f * TheFramePacer->getDrawStepScale();	// Hypersonic (D-309 step 2): per logic time
 				if (followFactor>1.0f) followFactor = 1.0f;
 			}
 			if (getCameraLockDrawable() != nullptr)
@@ -1594,7 +1600,13 @@ void W3DView::update()
 			}
 			else
 			{	Coord3D objpos = *cameraLockObj->getPosition();
+				// Hypersonic @feature (Generals Hypersonic D-309 step 2): follow the unit where it is drawn
+				if (const Drawable *lockDraw = cameraLockObj->getDrawable())
+					lockDraw->addDrawnOffset(objpos);
 				Coord3D curpos = getPosition();
+				// Hypersonic @tweak (Generals Hypersonic D-309, Fable review): the catch-up fractions below are per logic
+				// frame; spread over the drawn frames they take as long at 60 or 144 FPS as at 30 (step 1 at 30: as before)
+				const Real lockStep = TheFramePacer->getDrawStepScale();
 				// don't "snap" directly to the pos, but move there smoothly.
 				Real snapThreshSqr = sqr(TheGlobalData->m_partitionCellSize);
 				Real curDistSqr = sqr(curpos.x - objpos.x) + sqr(curpos.y - objpos.y);
@@ -1617,13 +1629,24 @@ void W3DView::update()
 							Real ratio = 1.0f - snapThreshSqr/curDistSqr;
 
 							// move halfway there.
-							curpos.x += dx*ratio*0.5f;
-							curpos.y += dy*ratio*0.5f;
+							if (lockStep == 1.0f)
+							{
+								curpos.x += dx*ratio*0.5f;
+								curpos.y += dy*ratio*0.5f;
+							}
+							else
+							{
+								const Real part = 1.0f - (Real)pow((double)(1.0f - ratio*0.5f), (double)lockStep);	// D-309 (Codex)
+								curpos.x += dx*part;
+								curpos.y += dy*part;
+							}
 						}
 						else
 						{
 							// we're inside our 'play' tolerance.  Move slowly to the obj
 							Real ratio = 0.01f * m_lockDist;
+							if (lockStep != 1.0f && ratio > 0.0f && ratio < 1.0f)
+								ratio = 1.0f - (Real)pow((double)(1.0f - ratio), (double)lockStep);
 							Real dx = objpos.x-curpos.x;
 							Real dy = objpos.y-curpos.y;
 							curpos.x += dx*ratio;
@@ -1632,8 +1655,11 @@ void W3DView::update()
 					}
 					else
 					{
-						curpos.x += dx*followFactor;
-						curpos.y += dy*followFactor;
+						Real follow = followFactor;
+						if (lockStep != 1.0f && follow > 0.0f && follow < 1.0f)
+							follow = 1.0f - (Real)pow((double)(1.0f - follow), (double)lockStep);
+						curpos.x += dx*follow;
+						curpos.y += dy*follow;
 					}
 				}
 				if (!(TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript()) && !TheGameLogic->isGamePaused()) {
@@ -1660,7 +1686,8 @@ void W3DView::update()
 							normAngle(oldZRot);
 							Real diffRot = idealZRot - oldZRot;
 							normAngle(diffRot);
-							View::setAngle(m_angle + diffRot * 0.1f);
+							const Real turn = (lockStep == 1.0f) ? 0.1f : 1.0f - (Real)pow(0.9, (double)lockStep);	// D-309
+							View::setAngle(m_angle + diffRot * turn);
 						}
 					}
 				}
@@ -1813,7 +1840,8 @@ void W3DView::update()
 
 	// render all of the visible Drawables
 	/// @todo this needs to use a real region partition or something
-	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawDrawable, nullptr );
+	// Hypersonic @feature (D-272): the view region is where the screen meets the ground, none when looking up
+	TheGameClient->iterateDrawablesInRegion( m_freeCamera ? nullptr : &axisAlignedRegion, drawDrawable, nullptr );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2201,7 +2229,7 @@ void W3DView::draw()
 	TheGameClient->resetRenderedObjectCount();
 
 	TheDisplay->beginBatch();
-	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
+	TheGameClient->iterateDrawablesInRegion( m_freeCamera ? nullptr : &axisAlignedRegion, drawablePostDraw, this );	// Hypersonic @feature (D-272)
 	TheDisplay->endBatch();
 
 	TheGameClient->flushTextBearingDrawables();
@@ -2433,6 +2461,19 @@ void W3DView::setZoom(Real z)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the player's camera offset is based on
+// MaxCameraHeight (getCameraOffsetZ), so rebuild the zoom from the (clamped) height, without a jump
+//-------------------------------------------------------------------------------------------------
+void W3DView::applyMaxCameraHeightChange( Real oldMax, Real newMax )
+{
+	View::applyMaxCameraHeightChange( oldMax, newMax );
+	if( m_isUserControlled )
+		m_zoom = getDesiredZoom( m_pos.x, m_pos.y );
+	m_cameraAreaConstraintsValid = false;
+	m_recalcCamera = true;
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToMax()
 {
@@ -2457,6 +2498,34 @@ void W3DView::setZoomToDefault()
 
 //-------------------------------------------------------------------------------------------------
 /** Set the horizontal field of view angle */
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature scenario free camera (Generals Hypersonic D-272, release clips): only the scenario harness calls this.
+void W3DView::setFreeCamera( const Coord3D *eye, const Coord3D *target, Real fovDegrees )
+{
+	m_freeCamera = eye != nullptr && target != nullptr;
+	if (m_freeCamera)
+	{
+		m_freeCameraEye.Set( eye->x, eye->y, eye->z );
+		m_freeCameraTarget.Set( target->x, target->y, target->z );
+		if ((m_freeCameraEye - m_freeCameraTarget).Length() < 0.01f)
+			m_freeCameraTarget.X += 1.0f;	// Look_At needs two different points
+	}
+	if (m_3DCamera)
+	{
+		if (m_freeCamera && fovDegrees > 0.0f)
+		{
+			m_3DCamera->Set_View_Plane( fovDegrees * PI / 180.0f, -1 );
+			m_freeCameraLens = true;
+		}
+		else if (m_freeCameraLens)
+		{
+			m_3DCamera->Set_View_Plane( m_FOV, -1 );
+			m_freeCameraLens = false;
+		}
+	}
+	m_recalcCamera = true;
+}
+
 //-------------------------------------------------------------------------------------------------
 void W3DView::setFieldOfView( Real angle )
 {
@@ -3809,7 +3878,7 @@ void W3DView::moveAlongWaypointPath(Real milliseconds)
  * impluse, after which the camera vibrates back to its rest position.
  * @todo This should be part of "View", not "W3DView". */
 // ------------------------------------------------------------------------------------------------
-void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType )
+void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType, Real intensityScale )
 {
 	Real angle = GameClientRandomValueReal( 0, 2*PI );
 
@@ -3843,6 +3912,9 @@ void W3DView::shake( const Coord3D *epicenter, CameraShakeType shakeType )
 			intensity = TheGlobalData->m_shakeCineInsaneIntensity;
 			break;
 	}
+
+	// Hypersonic @feature (Generals Hypersonic D-060) a scaled explosion shakes in proportion to its size
+	intensity *= intensityScale;
 
 	// intensity falls off with distance
 	/// @todo make this 3D once we have the real "lookat" spot
@@ -3956,7 +4028,13 @@ bool W3DView::getDesiredTerrainDrawSize(ICoord2D &dimensions) const
 
 	const Real cameraPitch = asin(fabs(m_3DCamera->Get_Forward_Dir().Z));
 
-	if (cameraPitch > ViewDefaultLowPitchRadians || !m_isUserControlled)
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): a player camera zoomed out above the
+	// stock-like heights sees past the normal terrain draw window (black at the far screen corners at 850), so it
+	// takes the larger low-angle draw size too (client only)
+	const Real HYPERSONIC_FAR_ZOOM_HEIGHT = 600.0f;
+	const Bool farZoom = m_isUserControlled && m_currentHeightAboveGround > HYPERSONIC_FAR_ZOOM_HEIGHT;
+
+	if ((cameraPitch > ViewDefaultLowPitchRadians && !farZoom) || !m_isUserControlled)
 	{
 		// TheSuperHackers @info The scripted camera always uses the regular draw sizes
 		// and uses terrain oversize if it needs to enlarge.

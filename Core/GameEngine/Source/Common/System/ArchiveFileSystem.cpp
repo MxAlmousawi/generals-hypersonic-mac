@@ -51,6 +51,8 @@
 #include "Common/AsciiString.h"
 #include "Common/PerfTimer.h"
 
+#include <algorithm>
+
 
 //----------------------------------------------------------------------------
 //         Externals
@@ -238,6 +240,15 @@ void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool ove
 Bool ArchiveFileSystem::doesFileExist(const Char *filename, FileInstance instance) const
 {
 	return doesFileExist(filename, instance, ARCHIVE_FILTER_ALL);
+}
+
+// Hypersonic @feature (D-134) see ArchiveFileSystem.h
+Bool ArchiveFileSystem::isFileInModArchive(const Char *filename) const
+{
+	if (m_modArchives.empty() || filename == nullptr)
+		return FALSE;
+	ArchiveFile *archive = getArchiveFile(AsciiString(filename));
+	return archive != nullptr && std::find(m_modArchives.begin(), m_modArchives.end(), archive) != m_modArchives.end();
 }
 
 Bool ArchiveFileSystem::doesFileExist(const Char *filename, FileInstance instance, ArchiveFilter filter) const

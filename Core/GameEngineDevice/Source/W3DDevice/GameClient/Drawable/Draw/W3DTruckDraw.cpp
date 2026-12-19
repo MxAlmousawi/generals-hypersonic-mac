@@ -48,6 +48,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/GameClient/Module/W3DTruckDraw.h"
+#include "Common/FramePacer.h"	// Hypersonic (D-309 step 2)
 
 
 //-------------------------------------------------------------------------------------------------
@@ -442,8 +443,10 @@ void W3DTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 			}
 		}
 
-		m_frontWheelRotation += rotationFactor*speed;
-		m_rearWheelRotation += rotationFactor*(speed + powerslideRotationAddition);
+		// Hypersonic @tweak (Generals Hypersonic D-309 step 2): per logic time, not per drawn frame (1 at 30 / 30: as before)
+		const Real drawStep = TheFramePacer->getDrawStepScale();
+		m_frontWheelRotation += rotationFactor*speed*drawStep;
+		m_rearWheelRotation += rotationFactor*(speed + powerslideRotationAddition)*drawStep;
 		m_frontWheelRotation = WWMath::Normalize_Angle(m_frontWheelRotation);
 		m_rearWheelRotation = WWMath::Normalize_Angle(m_rearWheelRotation);
 

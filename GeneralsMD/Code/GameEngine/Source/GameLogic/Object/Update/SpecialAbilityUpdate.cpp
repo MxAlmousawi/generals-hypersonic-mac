@@ -2013,13 +2013,15 @@ void SpecialAbilityUpdate::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
-	* 1: Initial version */
+	* 1: Initial version
+	* 2: Hypersonic D-253 Gaza Almas salvo state
+	* 3: Hypersonic D-300 the Almas is a plain weapon again: the version 2 salvo state is read and dropped */
 // ------------------------------------------------------------------------------------------------
 void SpecialAbilityUpdate::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 1;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2070,6 +2072,20 @@ void SpecialAbilityUpdate::xfer( Xfer *xfer )
 
   // capture flash phase
   xfer->xferReal( &m_captureFlashPhase );
+
+  // Hypersonic @feature (D-300): a version 2 save carries the removed D-253 Almas salvo state; read and drop it
+  if( version == 2 )
+  {
+    Int salvoLeft = 0;
+    UnsignedInt salvoNextFrame = 0;
+    ObjectID salvoTargetID = INVALID_ID;
+    Coord3D salvoTargetPos;
+    salvoTargetPos.zero();
+    xfer->xferInt( &salvoLeft );
+    xfer->xferUnsignedInt( &salvoNextFrame );
+    xfer->xferObjectID( &salvoTargetID );
+    xfer->xferCoord3D( &salvoTargetPos );
+  }
 
 }
 

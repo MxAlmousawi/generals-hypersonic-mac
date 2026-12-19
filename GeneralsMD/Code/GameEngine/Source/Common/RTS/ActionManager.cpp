@@ -180,6 +180,13 @@ Bool ActionManager::canGetRepairedAt( const Object *obj, const Object *repairDes
 		if( !obj->isAboveTerrain() ||
 					repairDest->isKindOf( KINDOF_FS_AIRFIELD ) == FALSE )
 			return FALSE;
+		// Hypersonic (D-246, Codex review): a pad with ParkingRequiredKindOf (the Drone Facility roof) repairs only its own type.
+		for( BehaviorModule **m = repairDest->getBehaviorModules(); *m; ++m )
+		{
+			const ParkingPlaceBehaviorInterface *pp = (*m)->getParkingPlaceBehaviorInterface();
+			if( pp && !pp->acceptsAircraftType( obj->getTemplate() ) )
+				return FALSE;
+		}
 	}
 	else
 	{
@@ -1507,6 +1514,11 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 			}
 		}
 
+		// Hypersonic @feature (D-163) not inside the power's MinimumRange from its source (MunitionLaunchPower: its
+		// launchers' minimum range, D-040)
+		if( !mod->isValidTargetLocation( loc ) )
+			return FALSE;
+
 		// Second check is shroudedness, if it is cared about
 		switch( spTemplate->getSpecialPowerType() )
 		{
@@ -1555,6 +1567,20 @@ Bool ActionManager::canDoSpecialPowerAtLocation( const Object *obj, const Coord3
 			case SPECIAL_CLEANUP_AREA:
 			case SPECIAL_BATTLESHIP_BOMBARDMENT:
 				//Don't allow "damaging" special powers in shrouded areas, but Fogged are okay.
+				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
+
+			// Hypersonic @feature Launch facility strikes (D-039) target like a stock superweapon, and not inside a
+			// missile's minimum range from its launcher (D-040).
+			case SPECIAL_MUNITION_LAUNCH_1:
+			case SPECIAL_MUNITION_LAUNCH_2:
+			case SPECIAL_MUNITION_LAUNCH_3:
+			case SPECIAL_MUNITION_LAUNCH_4:
+			case SPECIAL_MUNITION_LAUNCH_5:
+			case SPECIAL_MUNITION_LAUNCH_6:
+			case SPECIAL_MUNITION_LAUNCH_7:	// Hypersonic @feature (D-245) Qadr
+			case SPECIAL_MUNITION_LAUNCH_8:	// Hypersonic @feature (D-300) Gaza
+				if( !mod->isValidTargetLocation( loc ) )
+					return FALSE;
 				return ThePartitionManager->getShroudStatusForPlayer( obj->getControllingPlayer()->getPlayerIndex(), loc ) != CELLSHROUD_SHROUDED;
 
 			case SPECIAL_SPY_SATELLITE:

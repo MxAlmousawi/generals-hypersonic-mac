@@ -198,4 +198,26 @@ public:
 	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Graphics driver selection preference
 	AsciiString getGraphicsDriver() const;
 	void setGraphicsDriver(const AsciiString &driver);
+
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): "CameraZoomOut" overrides GameData's
+	// MaxCameraHeight (client only: no game logic reads it). The choices (D-258): 310 (stock), then 350 to 850 in steps
+	// of 50; 550 is the D-145 default. Ctrl + mouse wheel steps through them in game (LookAtXlat).
+	Real getCameraZoomOut() const;										///< the saved choice, 0 = none saved (keep GameData's)
+	static Int getCameraZoomOutChoiceCount();
+	static Real getCameraZoomOutChoice( Int index );
+	static Int getCameraZoomOutDefaultIndex();					///< 550, GameData.ini's MaxCameraHeight (D-145)
+	static Int findCameraZoomOutIndex( Real height );			///< the nearest choice
+	static void applyCameraZoomOut( Real height );				///< set MaxCameraHeight now and adjust the tactical view
+	static Real stepCameraZoomOut( Real height, Int steps );	///< the choice `steps` entries away from the nearest one (clamped)
+	static void saveCameraZoomOut( Real height );				///< write "CameraZoomOut" to the player's Options.ini
+
+	// Hypersonic @feature Frame Rate option, render only (Generals Hypersonic D-309): "FrameRate" in Options.ini, the
+	// draw rate cap (30 / 60 / 90 / 120 / 144, default 60). Game logic stays at the game speed (30); FramePacer draws
+	// the frames in between and the drawables blend their last two logic positions. Never written to GlobalData's
+	// FramesPerSecondLimit, so LAN pacing and the skirmish/replay setup are unchanged (D-282).
+	Int getFrameRate() const;												///< the saved choice, else the default
+	static Int getFrameRateChoiceCount();
+	static Int getFrameRateChoice( Int index );
+	static Int getFrameRateDefaultIndex();
+	static Int findFrameRateIndex( Int fps );						///< the nearest choice
 };

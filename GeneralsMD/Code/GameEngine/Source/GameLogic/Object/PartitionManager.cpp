@@ -71,6 +71,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/MissileLaunchSiteUpdate.h"	// Hypersonic @feature D-296 option A: isLaunchDoor
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
@@ -5288,6 +5289,9 @@ Bool PartitionFilterUnmannedObject::allow( Object *other )
 //-----------------------------------------------------------------------------
 Bool PartitionFilterValidCommandButtonTarget::allow( Object *other )
 {
+	// Hypersonic @feature D-296 option A: only script / computer-player scans use this filter: never a launch door
+	if( isLaunchDoor( other ) )
+		return FALSE;
 	return (m_commandButton->isValidToUseOn(m_source, other, nullptr, m_commandSource) == m_match);
 }
 
@@ -5507,6 +5511,11 @@ Bool PartitionFilterPossibleToAttack::allow(Object *objOther)
 
 	// we should have already filtered out isAbleToAttack!
 	DEBUG_ASSERTCRASH(m_obj->isAbleToAttack(), ("if the object is unable to attack at all, you should filter that out ahead of time!"));
+
+	// Hypersonic @feature D-296 option A: this filter serves target scans only (auto-acquire, guard, hunt, attack-move,
+	// attack-area, mine clearing, gunship orbit): no unit picks a launch door on its own; only a direct order does.
+	if( isLaunchDoor( objOther ) )
+		return FALSE;
 
 	CanAttackResult result = m_obj->getAbleToAttackSpecificObject( m_attackType, objOther, m_commandSource );
 	if( result == ATTACKRESULT_POSSIBLE || result == ATTACKRESULT_POSSIBLE_AFTER_MOVING )

@@ -162,6 +162,10 @@ public:
 	FileInstance			getFileCount(const Char *filename, ArchiveFilter filter = ARCHIVE_FILTER_ALL) const;
 	Bool					isModArchive(ArchiveFile *archive, const Char *filename) const;
 
+	// Hypersonic @feature (D-134) TRUE when the first archive providing this file is a -mod archive: such a file
+	// beats a loose file of the game folder (FileSystem::openFile), so the mod copies nothing into the game folder.
+	Bool isFileInModArchive(const Char *filename) const;
+
 	ArchivedDirectoryInfo* friend_getArchivedDirectoryInfo(const Char* directory);
 	ArchiveFile*			friend_getArchiveFile(const AsciiString& filename) const { return getArchiveFile(filename); }
 
@@ -182,6 +186,7 @@ protected:
 
 	ArchiveFileMap m_archiveFileMap;
 	ArchivedDirectoryInfo m_rootDirectory;
+	std::vector<ArchiveFile*> m_modArchives;	///< Hypersonic @feature (D-134) the archives loaded by loadMods
 };
 
 

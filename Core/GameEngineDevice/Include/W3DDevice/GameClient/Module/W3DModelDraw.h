@@ -477,6 +477,7 @@ private:
 		RecoilState			m_state;											///< what state this gun is in
 		Real						m_shift;											///< how far the gun barrel has recoiled
 		Real						m_recoilRate;									///< how fast the gun barrel is recoiling
+		Real						m_flashAge;										///< Hypersonic (D-309 step 2): logic time a muzzle-only flash has shown
 
 		WeaponRecoilInfo()
 		{
@@ -488,6 +489,7 @@ private:
 			m_state = IDLE;
 			m_shift = 0.0f;
 			m_recoilRate = 0.0f;
+			m_flashAge = 0.0f;
 		}
 	};
 
@@ -527,6 +529,10 @@ private:
 	W3DDynamicLight*										m_headlightDynamicLight;						///< native dynamic light for active headlights
 	Bool													m_pauseAnimation;
 	Int														m_animationMode;
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309): turret angles of the last two logic frames
+	Real													m_drawnTurretAngle[MAX_TURRETS][2];	///< [0] previous, [1] current logic frame
+	Real													m_drawnTurretPitch[MAX_TURRETS][2];
+	UnsignedInt										m_drawnTurretFrame;									///< logic frame of the last sample, ~0u = none
 
 	void adjustAnimation(const ModelConditionInfo* prevState, Real prevAnimFraction);
 	Real getCurrentAnimFraction() const;

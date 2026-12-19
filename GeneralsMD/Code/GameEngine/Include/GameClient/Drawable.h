@@ -412,6 +412,20 @@ public:
 	const Matrix3D *getTransformMatrix() const;	///< return the world transform
 
 	void draw();													///< render the drawable to the given view
+
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309): the object reports its logic transform before
+	// the first change of each logic frame; draw() blends that and the current one. Drawing only: nothing in the logic
+	// reads it (getTransformMatrix / getPosition stay the logic values).
+	void noteLogicTransformChange( const Matrix3D *oldMtx );
+	static UnsignedInt getBlendedDrawCount();	///< D-309: drawn frames that blended a drawable (harness proof)
+	// D-309 step 2: how far the drawn (blended) position is from the logic position right now (zero when not blended).
+	// For things drawn with the unit: health bar, icons, attached particles, lasers, the locked camera. Client only.
+	Bool getDrawnOffset( Coord3D &offset, Real *blendT = nullptr ) const;	///< blendT: how far the drawing is into the step
+	void addDrawnOffset( Coord3D &pos ) const;
+	// D-309 (Fable review): how far this frame's drawn position is from the one the render objects hold now (the logic
+	// transform after a logic step, or the previous draw's): bones read before this drawable is drawn (a rider on a
+	// moving Helix / Overlord, a laser from a bone) are moved by it. Zero at 30 / 30 and inside the logic update.
+	Bool getRenderLag( Matrix3D &delta ) const;	///< delta * (what the render objects hold) = this frame's drawn transform
 	void updateDrawable(Real timeScale);														///< update the drawable
 
 	void drawIconUI();													///< draw "icon"(s) needed on drawable (health bars, veterency, etc)
@@ -665,6 +679,9 @@ private:
 
 	const Locomotor* getLocomotor() const;
 
+	Bool calcDrawnTransform( Matrix3D &mtx, Bool countDraw = TRUE ) const;	///< Hypersonic (D-309): blend mtx (the logic transform) with the previous one
+	Bool getDrawnBlendFactor( Real &t, Bool *slerpRotation = nullptr ) const;	///< Hypersonic (D-309): blend now? t = how far from the previous transform
+
 	// note, these are lazily allocated!
 	TintEnvelope*		m_selectionFlashEnvelope;	///< used for selection flash, works WITH m_colorTintEnvelope
 	TintEnvelope*		m_colorTintEnvelope;			///< house color flashing, etc... works WITH m_selectionFlashEnvelope
@@ -705,12 +722,23 @@ private:
 	FadingMode		m_fadeMode;
 	Real			m_timeElapsedFade;			///< for how many logic frames - incl. fractional ones - have i been fading
 	UnsignedInt		m_timeToFade;						///< how slowly am I fading
+	Real					m_fadeTimeFraction;			///< Hypersonic (D-309 step 2): part of a logic frame drawn since the last whole one
 
 	UnsignedInt		m_shroudClearFrame;						///< Last frame the local player saw this drawable "OBJECTSHROUD_CLEAR"
 
 	DrawableLocoInfo*	m_locoInfo;	// lazily allocated
 
 	PhysicsXformInfo* m_physicsXform;
+
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309), client only, not saved
+	Matrix3D m_interpPrevMtx;			///< the object's logic transform before its first change in logic frame m_interpFrame
+	UnsignedInt m_interpFrame;		///< logic frame of the last noted change; ~0u = none yet
+	UnsignedInt m_interpDrawnFrame;	///< logic frame of the last draw (not hidden); ~0u = never drawn
+	UnsignedInt m_interpSkipFrame;	///< logic frame in which it reappeared after a gap in drawing: not blended
+	UnsignedInt m_interpDeathFrame;	///< logic frame in which it was first drawn dead: not blended (explosion there)
+	Matrix3D m_renderHeldMtx;				///< D-309: transform the render objects were last given (drawn or logic)
+	Bool m_renderHeldValid;
+	Bool m_interpBlend;						///< FALSE while the first noted frame (creation: nothing to blend from)
 
 	RefCountPtr<DynamicAudioEventRTS> m_ambientSound;		///< sound module for ambient sound (lazily allocated)
 

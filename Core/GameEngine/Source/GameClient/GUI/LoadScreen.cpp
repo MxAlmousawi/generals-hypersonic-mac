@@ -1325,6 +1325,10 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 		// GeneralsX @bugfix felipebraz 06/10/2026 Allow FactionObserver without asserting
 		else if (pt->getName() == "FactionObserver")
 			portrait = nullptr;
+		// Hypersonic @feature Iran faction UI (Generals Hypersonic D-095, D-218): the large steel emblem, like the stock
+		// factions' large logos (D-095 showed a commander portrait)
+		else if (pt->getName() == "FactionIran")
+			portrait = TheMappedImageCollection->findImageByName("IR_FactionLogoLg");
 		else
 			DEBUG_CRASH(("Unexpected player template"));
 
@@ -1596,6 +1600,10 @@ GameSlot *lSlot = game->getSlot(game->getLocalSlotNum());
 		// GeneralsX @bugfix felipebraz 06/10/2026 Allow FactionObserver without asserting
 		else if (pt->getName() == "FactionObserver")
 			portrait = nullptr;
+		// Hypersonic @feature Iran faction UI (Generals Hypersonic D-095, D-218): the steel emblem, like the stock
+		// factions' 144 logos (D-095 showed a commander portrait)
+		else if (pt->getName() == "FactionIran")
+			portrait = TheMappedImageCollection->findImageByName("IR_FactionLogo144");
 		else
 			DEBUG_CRASH(("Unexpected player template"));
 

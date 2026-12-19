@@ -942,6 +942,14 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 			continue;
 		}
 
+		// Hypersonic @feature (D-134, D-310) a leftover game-folder install (before D-134, or the Android layout) would
+		// load next to the -mod archive: INI directories take the union. The Mac app always loads the mod with -mod.
+		if (filename.endsWithNoCase("/!Hypersonic.big") || filename.endsWithNoCase("\\!Hypersonic.big")
+			|| filename.compareNoCase("!Hypersonic.big") == 0) {
+			DEBUG_LOG(("BIGFileSystem::loadArchiveFilesFromDirectory - skipping leftover %s (the mod is loaded with -mod)", filename.str()));
+			continue;
+		}
+
 		// GeneralsX @bugfix fbraz3 04/11/2026 Skip nested ZH_Generals subdirectory during the primary Zero Hour scan
 		// so loadBaseGeneralsAssetsForZH mounts base Generals archives afterward without patch precedence.
 		if (allowPatchPrecedence && filename.getLength() > dir.getLength()) {
@@ -1014,6 +1022,7 @@ void BIGFileSystem::loadMods()
 			DEBUG_LOG(("BIGFileSystem::loadMods - loading %s into the directory tree.", TheGlobalData->m_modBIG.str()));
 			loadIntoDirectoryTree(archiveFile, TRUE);
 			m_archiveFileMap[TheGlobalData->m_modBIG] = archiveFile;
+			m_modArchives.push_back(archiveFile);	// Hypersonic @feature (D-134)
 			DEBUG_LOG(("BIGFileSystem::loadMods - %s inserted into the archive file map.", TheGlobalData->m_modBIG.str()));
 		}
 		else
@@ -1024,8 +1033,15 @@ void BIGFileSystem::loadMods()
 
 	if (TheGlobalData->m_modDir.isNotEmpty())
 	{
+		// Hypersonic @feature (D-134) remember which archives the mod folder added
+		std::vector<ArchiveFile*> before;
+		for (ArchiveFileMap::const_iterator it = m_archiveFileMap.begin(); it != m_archiveFileMap.end(); ++it)
+			before.push_back(it->second);
 		MAYBE_UNUSED Bool ret = loadArchiveFilesFromDirectory(TheGlobalData->m_modDir, "*.big", TRUE, FALSE);
 		(void)ret;
+		for (ArchiveFileMap::const_iterator added = m_archiveFileMap.begin(); added != m_archiveFileMap.end(); ++added)
+			if (std::find(before.begin(), before.end(), added->second) == before.end())
+				m_modArchives.push_back(added->second);
 		DEBUG_ASSERTLOG(ret, ("loadArchiveFilesFromDirectory(%s) returned FALSE!", TheGlobalData->m_modDir.str()));
 	}
 }

@@ -19,6 +19,7 @@
 #ifdef RTS_ENABLE_CRASHDUMP
 #include "MiniDumper/MiniDumper.h"
 #include "Lib/Debug.h"
+#include "Common/HangWatch.h"	// Hypersonic @feature (D-274)
 #include "gitinfo.h"
 #include <Utility/stdio_adapter.h>
 #include <Utility/stringex.h>
@@ -54,6 +55,9 @@ void MiniDumper::initMiniDumper(const char* userDirPath, Char product)
 
 void MiniDumper::shutdownMiniDumper()
 {
+	// Hypersonic @feature (D-274) A normal exit has already stopped the watchdog, so reaching this with it running means a crash.
+	HangWatch::shutdown("crash");
+
 	if (TheMiniDumper)
 	{
 		TheMiniDumper->ShutDown();
@@ -126,6 +130,8 @@ void MiniDumper::TriggerMiniDumpForException(_EXCEPTION_POINTERS* e_info, DumpTy
 		DEBUG_LOG(("MiniDumper::TriggerMiniDumpForException: Attempted to use an uninitialized instance."));
 		return;
 	}
+
+	HangWatch::noteCrash();	// Hypersonic @feature (D-274) no new hang report during a crash
 
 	g_dumpException = e_info;
 	g_dumpExceptionThreadId = ::GetCurrentThreadId();

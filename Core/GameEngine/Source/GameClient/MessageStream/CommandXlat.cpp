@@ -1767,7 +1767,10 @@ GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *comm
 			// null out the GUI command if we're actually doing something
 			if( type == DO_COMMAND )
 			{
-				TheInGameUI->setGUICommand( nullptr );
+				// Hypersonic @feature (D-046): a launch button stays armed while another munition of its type is
+				// ready (this launch still counts until the logic runs it); ControlBar::update ends it otherwise.
+				if( !ControlBar::isStickyLaunchCommand( command ) || ControlBar::countReadyLaunches( command ) <= 1 )
+					TheInGameUI->setGUICommand( nullptr );
 			}
 
 		}
@@ -4207,6 +4210,19 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_OPTIONS:
+
+			// Hypersonic @feature (D-046): Esc first leaves an armed launch salvo, like a right click.
+			// While the quit menu is open (e.g. opened by the Options button), Esc closes the menu as stock
+			// and the launch mode is dropped with it.
+			if( ControlBar::isStickyLaunchCommand( TheInGameUI->getGUICommand() ) )
+			{
+				TheInGameUI->setGUICommand( nullptr );
+				if( !TheInGameUI->isQuitMenuVisible() )
+				{
+					disp = DESTROY_MESSAGE;
+					break;
+				}
+			}
 
 			ToggleQuitMenu();
 			disp = DESTROY_MESSAGE;

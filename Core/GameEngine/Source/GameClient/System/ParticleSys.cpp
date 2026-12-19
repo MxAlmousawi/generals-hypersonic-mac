@@ -298,6 +298,9 @@ Particle::Particle( ParticleSystem *system, const ParticleInfo *info )
 	m_system = system;
 
 	m_isCulled = FALSE;
+	m_drawLeadEmitter = INVALID_DRAWABLE_ID;	// Hypersonic (D-309 step 2)
+	m_drawLeadFrame = 0;
+	m_drawLead = 0.0f;
 	m_accel.x = 0.0f;
 	m_accel.y = 0.0f;
 	m_accel.z = 0.0f;
@@ -410,6 +413,43 @@ Particle::~Particle()
 	TheParticleSystemManager->removeParticle(this);
 
 	//DEBUG_ASSERTLOG(!(totalParticleCount % 100 == 0), ( "TotalParticleCount = %d", m_totalParticleCount ));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2), see the header
+// ------------------------------------------------------------------------------------------------
+void Particle::setDrawLead( DrawableID emitter, Real lead )
+{
+	m_drawLeadEmitter = emitter;
+	m_drawLeadFrame = TheGameLogic->getFrame();
+	m_drawLead = lead;
+}
+
+// ------------------------------------------------------------------------------------------------
+const Coord3D *Particle::getDrawPosition( Coord3D &tmp ) const
+{
+	// only the particles of the latest logic step can be ahead of the drawn model
+	if( m_drawLeadEmitter == INVALID_DRAWABLE_ID || m_drawLeadFrame != TheGameLogic->getFrame() )
+		return &m_pos;
+	const Drawable *emitter = TheGameClient->findDrawableByID( m_drawLeadEmitter );
+	if( emitter == nullptr )
+		return &m_pos;
+	Coord3D offset;
+	Real t;
+	if( !emitter->getDrawnOffset( offset, &t ) || t >= 1.0f )
+		return &m_pos;
+	// the model is drawn at t of its step (offset = the rest of the step, backwards). A particle emitted at m_drawLead
+	// of that step that the drawing has not reached yet (lead > t) waits at the drawn emitter; the first particle of
+	// the step (lead <= t) is already behind the model and stays where it is.
+	Real f = ( m_drawLead - t ) / ( 1.0f - t );
+	if( f <= 0.0f )
+		return &m_pos;
+	if( f > 1.0f )
+		f = 1.0f;
+	tmp.x = m_pos.x + offset.x * f;
+	tmp.y = m_pos.y + offset.y * f;
+	tmp.z = m_pos.z + offset.z * f;
+	return &tmp;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1243,6 +1283,7 @@ ParticleSystem::ParticleSystem( const ParticleSystemTemplate *sysTemplate,
 
 	m_attachedToDrawableID = INVALID_DRAWABLE_ID;
 	m_attachedToObjectID = INVALID_ID;
+	m_lastEmitLead = 1.0f;	// Hypersonic (D-309 step 2)
 
 	m_isLocalIdentity = true;
 	m_localTransform.Make_Identity();
@@ -1982,7 +2023,13 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 		}
 
 		const Coord3D frameDeltaPos = m_pos - m_lastPos;
-		const Real frameStep = 1 - (INT_TO_REAL(particleNum) / particleCount);
+		Real frameStep = 1 - (INT_TO_REAL(particleNum) / particleCount);
+
+		// Hypersonic @feature (Generals Hypersonic D-285): stock spreads a frame's particles over the emitter's path from
+		// where it was last frame, so a single particle per frame always starts a whole frame behind (15 units at 450 a
+		// second: a gap between a missile and its flame). With EmitAtParent the spread ends at the emitter's position now.
+		if (m_template != nullptr && m_template->m_emitAtParent)
+			frameStep = max(0.0f, 1.0f - INT_TO_REAL(particleNum + 1) / particleCount);
 
 		Coord3D emissionAdjustment;	// this is the adjustment for inter-frame emission
 		emissionAdjustment.x = frameStep * frameDeltaPos.x;
@@ -2002,6 +2049,10 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 		info.m_pos.x = pr.X - emissionAdjustment.x;
 		info.m_pos.y = pr.Y - emissionAdjustment.y;
 		info.m_pos.z = pr.Z - emissionAdjustment.z;
+		// Hypersonic (D-309 step 2): this particle's place on the emitter's step; with no step (the system's first
+		// emission, or an emitter that stood still) it is at the emitter now (Codex)
+		const Bool noStep = frameDeltaPos.x == 0.0f && frameDeltaPos.y == 0.0f && frameDeltaPos.z == 0.0f;
+		m_lastEmitLead = noStep ? 1.0f : 1.0f - frameStep;
 
 		// transform particle velocity to world coordinates
 		Vector3 v, vr;
@@ -2134,9 +2185,12 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 						if (!m_isEmitAboveGroundOnly || (info->m_pos.z >= TheTerrainLogic->getGroundHeight(info->m_pos.x, info->m_pos.y)))
 						{
 							// actually create a particle
+							const Real emitLead = m_lastEmitLead;	// Hypersonic (D-309 step 2)
+							const DrawableID emitter = getDrawLeadEmitter();
 							Particle *p = createParticle( info, priority );
 							if (p == nullptr)
 								continue;
+							p->setDrawLead( emitter, emitLead );
 
 							if (m_attachedSystemName.isEmpty() == false)
 							{
@@ -2154,8 +2208,10 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 							{
 								ParticleInfo mergeInfo = ParticleSystem::mergeRelatedParticleSystems(this, m_slaveSystem, false);
 
-								// create slaved particle
-								m_slaveSystem->createParticle( &mergeInfo, priority );
+								// create slaved particle (Hypersonic D-309 step 2: on the master's emitter, as the master's particle)
+								Particle *slave = m_slaveSystem->createParticle( &mergeInfo, priority );
+								if (slave != nullptr)
+									slave->setDrawLead( emitter, m_lastEmitLead );
 							}
 						}
 					}
@@ -2237,6 +2293,25 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 	}
 
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2): a particle emitted now leaves this drawable.
+// Systems in world space (bones of an animated model) or controlled by a particle keep their own placement.
+// ------------------------------------------------------------------------------------------------
+DrawableID ParticleSystem::getDrawLeadEmitter() const
+{
+	if( m_isIdentity || m_skipParentXfrm || m_controlParticle != nullptr )
+		return INVALID_DRAWABLE_ID;
+	if( m_attachedToDrawableID != INVALID_DRAWABLE_ID )
+		return m_attachedToDrawableID;
+	if( m_attachedToObjectID != INVALID_ID )
+	{
+		const Object *obj = TheGameLogic->findObjectByID( m_attachedToObjectID );
+		if( obj != nullptr && obj->getDrawable() != nullptr )
+			return obj->getDrawable()->getID();
+	}
+	return INVALID_DRAWABLE_ID;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2674,6 +2749,68 @@ ParticleInfo ParticleSystem::mergeRelatedParticleSystems( ParticleSystem *master
 }
 
 // ------------------------------------------------------------------------------------------------
+// Hypersonic @feature (Generals Hypersonic D-060) Scale a freshly created system for a scaled explosion (an FXList played
+// with a scale, FXList::ScaleScope): everything with a length unit is multiplied by 'scale' (particle size and size
+// rates, the emission volume, the emission and drift velocities, gravity), so the effect keeps its shape and timing at
+// another size. The burst count is multiplied by 'countScale' but never drops below one particle if it had one.
+// Slave and per-particle attached systems are created from their own templates and are not scaled. Client-side only.
+// ------------------------------------------------------------------------------------------------
+static void scaleRandomVariable( GameClientRandomVariable &var, Real scale )
+{
+	var.setRange( var.getMinimumValue() * scale, var.getMaximumValue() * scale, var.getDistributionType() );
+}
+
+void ParticleSystem::applyScale( Real scale, Real countScale )
+{
+	if (scale <= 0.0f || countScale <= 0.0f)
+		return;
+
+	m_sizeCoeff *= scale;				// the start size and the size rate of every particle
+	scaleRandomVariable( m_startSizeRate, scale );
+
+	m_velCoeff.x *= scale;
+	m_velCoeff.y *= scale;
+	m_velCoeff.z *= scale;
+	m_driftVelocity.x *= scale;
+	m_driftVelocity.y *= scale;
+	m_driftVelocity.z *= scale;
+	m_gravity *= scale;
+
+	switch( m_emissionVolumeType )
+	{
+		case LINE:
+			m_emissionVolume.line.start.x *= scale;
+			m_emissionVolume.line.start.y *= scale;
+			m_emissionVolume.line.start.z *= scale;
+			m_emissionVolume.line.end.x *= scale;
+			m_emissionVolume.line.end.y *= scale;
+			m_emissionVolume.line.end.z *= scale;
+			break;
+		case BOX:
+			m_emissionVolume.box.halfSize.x *= scale;
+			m_emissionVolume.box.halfSize.y *= scale;
+			m_emissionVolume.box.halfSize.z *= scale;
+			break;
+		case SPHERE:
+			m_emissionVolume.sphere.radius *= scale;
+			break;
+		case CYLINDER:
+			m_emissionVolume.cylinder.radius *= scale;
+			m_emissionVolume.cylinder.length *= scale;
+			break;
+		default:
+			break;
+	}
+
+	if (countScale != 1.0f)
+	{
+		const Real low = m_burstCount.getMinimumValue();
+		const Real high = m_burstCount.getMaximumValue();
+		m_burstCount.setRange( max( low * countScale, min( low, 1.0f ) ), max( high * countScale, min( high, 1.0f ) ), m_burstCount.getDistributionType() );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::setLifetimeRange( Real min, Real max )
 {
@@ -3037,6 +3174,7 @@ const FieldParse ParticleSystemTemplate::m_fieldParseTable[] =
 	{ "IsHollow",								INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isEmissionVolumeHollow ) },
 	{ "IsGroundAligned",				INI::parseIndexList,		GroundAlignmentTypeNames,		offsetof( ParticleSystemTemplate, m_particleAlignment ) },
 	{ "IsEmitAboveGroundOnly",	INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isEmitAboveGroundOnly) },
+	{ "EmitAtParent",						INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_emitAtParent) },	// Hypersonic @feature (D-285)
 	{ "IsParticleUpTowardsEmitter",	INI::parseBool,																nullptr,		offsetof( ParticleSystemTemplate, m_isParticleUpTowardsEmitter) },
 
 	{ "WindMotion",					INI::parseIndexList, WindMotionNames, offsetof( ParticleSystemTemplate, m_windMotion ) },
@@ -3141,6 +3279,7 @@ ParticleSystemTemplate::ParticleSystemTemplate( const AsciiString &name ) :
 	m_name(name)
 {
 	m_slaveTemplate = nullptr;
+	m_emitAtParent = FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -920,6 +920,7 @@ GlobalData::GlobalData()
 	m_minCameraHeight = 100.0f;
 	m_maxCameraHeight = 300.0f;
 	m_terrainDrawDistanceScale = 1.0f;
+	m_gameDataMaxCameraHeight = 0.0f;
 	m_terrainHeightAtEdgeOfMap = 0.0f;
 
 	m_unitDamagedThresh = 0.5f;
@@ -1063,6 +1064,8 @@ GlobalData::GlobalData()
 
 	m_buildMapCache = FALSE;
 	m_initialFile.clear();
+	m_hypersonicScenario.clear();	// Hypersonic @feature (D-049)
+	m_hypersonicScenarioOutput.clear();
 	m_pendingFile.clear();
 
 	m_simulateReplays.clear();
@@ -1316,7 +1319,9 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_gameWindowTransitionSpeedMultiplier = optionPref.getGameWindowTransitionSpeedMultiplier();
 	// GeneralsX @feature fbraz3 14/10/2026 Camera height and terrain draw distance overridden from Options.ini
 	// GeneralsX @bugfix fbraz3 15/10/2026 Validate finite Real before assigning to GlobalData
-	if (optionPref.find("MaxCameraHeight") != optionPref.end())
+	// Hypersonic (D-310) not with the mod: its own Camera Zoom-Out option (D-223) sets the height below, else GameData's
+	if (optionPref.find("MaxCameraHeight") != optionPref.end()
+		&& TheGlobalData->m_modBIG.isEmpty() && TheGlobalData->m_modDir.isEmpty())
 	{
 		Real maxCam = optionPref.getMaxCameraHeight();
 		if (!isFinite(maxCam) || maxCam < 100.0f)
@@ -1363,6 +1368,14 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_postProcessHDR = optionPref.getPostProcessHDR(TheWritableGlobalData->m_postProcessHDR);
 	TheWritableGlobalData->m_postProcessFXAA = optionPref.getPostProcessFXAA(TheWritableGlobalData->m_postProcessFXAA);
 	TheWritableGlobalData->m_airUnitGroundIndicator = optionPref.getAirUnitGroundIndicator(TheWritableGlobalData->m_airUnitGroundIndicator);
+	// Hypersonic @feature camera zoom-out option (Generals Hypersonic D-223): the player's choice replaces MaxCameraHeight
+	{
+		if (TheWritableGlobalData->m_gameDataMaxCameraHeight <= 0.0f)
+			TheWritableGlobalData->m_gameDataMaxCameraHeight = TheWritableGlobalData->m_maxCameraHeight;
+		const Real cameraZoomOut = optionPref.getCameraZoomOut();
+		if (cameraZoomOut > 0.0f)
+			TheWritableGlobalData->m_maxCameraHeight = cameraZoomOut;
+	}
 
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 	TheWritableGlobalData->m_textureFilteringMode = optionPref.getTextureFilterMode();
@@ -1473,6 +1486,16 @@ UnsignedInt GlobalData::generateExeCRC()
 	{
 		version = TheVersion->getVersionNumber();
 		exeCRC.computeCRC( &version, sizeof(UnsignedInt) );
+
+		// Hypersonic @feature (D-134) the VC6 build fakes the retail exe CRC, so two different Hypersonic engines
+		// would join the same game and desync later: with a mod loaded, mix in the engine commit ("~" = dirty).
+		if (TheGlobalData != nullptr && (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty()))
+		{
+			AsciiString build = TheVersion->getAsciiGitShortHash();
+			build.concat(TheVersion->getAsciiGitCommitCount());
+			if (!build.isEmpty())
+				exeCRC.computeCRC( build.str(), build.getLength() );
+		}
 	}
 	// GeneralsX @bugfix Copilot 22/03/2026 Load shared script CRC inputs relative to the configured asset root.
 	// Add in MP scripts to the EXE CRC, since the game will go out of sync if they change
@@ -1558,9 +1581,29 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 			leafName = "Command and Conquer Generals Zero Hour Data";
 		}
 
+		// Hypersonic @feature (D-134) own user-data folder (options, saves, replays, maps, crash info), so the mod
+		// never mixes with vanilla Zero Hour. The first start takes over the vanilla Options.ini (resolution,
+		// volumes, player name); vanilla files are only read.
+		AsciiString vanillaOptions = myDocumentsDirectory;
+		vanillaOptions.concat(leafName);
+		if (!vanillaOptions.endsWith("\\"))
+			vanillaOptions.concat('\\');
+		// Hypersonic @feature (D-146) remember the vanilla folder: its custom maps are listed too (read-only)
+		m_vanillaUserDataDir = vanillaOptions;
+		vanillaOptions.concat("Options.ini");
+		leafName = "Generals Hypersonic Data";
+
 		myDocumentsDirectory.concat(leafName);
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');
+
+		AsciiString hypersonicOptions = myDocumentsDirectory;
+		hypersonicOptions.concat("Options.ini");
+		if (GetFileAttributes(hypersonicOptions.str()) == (DWORD)-1)
+		{
+			CreateDirectory(myDocumentsDirectory.str(), nullptr);
+			CopyFile(vanillaOptions.str(), hypersonicOptions.str(), TRUE);
+		}
 	}
 
 	userDataDir = myDocumentsDirectory;
@@ -1571,8 +1614,19 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 	{
 		const char* home = getenv("HOME");
 		if (home) {
-			std::filesystem::path path = std::filesystem::path(home) / "Library" / "Application Support" / "GeneralsX" / "GeneralsZH";
-			std::filesystem::create_directories(path);
+			// Hypersonic @feature (D-134, D-310) own user-data folder (options, saves, replays, maps, crash info), so the
+			// mod never mixes with GeneralsX's Zero Hour. The first start takes over GeneralsX's Options.ini (resolution,
+			// volumes, player name); GeneralsX's files are only read, and its custom maps are listed too (D-146).
+			const std::filesystem::path support = std::filesystem::path(home) / "Library" / "Application Support";
+			const std::filesystem::path vanilla = support / "GeneralsX" / "GeneralsZH";
+			std::filesystem::path path = support / "Generals Hypersonic";
+			std::error_code ec;
+			std::filesystem::create_directories(path, ec);
+			if (std::filesystem::exists(vanilla / "Options.ini", ec) && !std::filesystem::exists(path / "Options.ini", ec))
+				std::filesystem::copy_file(vanilla / "Options.ini", path / "Options.ini", ec);
+			m_vanillaUserDataDir = vanilla.string().c_str();
+			if (!m_vanillaUserDataDir.endsWith("/"))
+				m_vanillaUserDataDir.concat('/');
 			userDataDir = path.string().c_str();
 			if (!userDataDir.endsWith("/"))
 				userDataDir.concat('/');
@@ -1597,8 +1651,16 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 			path = "./";
 		}
 
-		path = path / "GeneralsX" / "GeneralsZH";
-		std::filesystem::create_directories(path);
+		// Hypersonic @feature (D-134, D-310) own user-data folder, as on Windows and macOS (GeneralsX's is only read)
+		const std::filesystem::path vanilla = path / "GeneralsX" / "GeneralsZH";
+		path = path / "Generals Hypersonic";
+		std::error_code ec;
+		std::filesystem::create_directories(path, ec);
+		if (std::filesystem::exists(vanilla / "Options.ini", ec) && !std::filesystem::exists(path / "Options.ini", ec))
+			std::filesystem::copy_file(vanilla / "Options.ini", path / "Options.ini", ec);
+		m_vanillaUserDataDir = vanilla.string().c_str();
+		if (!m_vanillaUserDataDir.endsWith("/"))
+			m_vanillaUserDataDir.concat('/');
 		userDataDir = path.string().c_str();
 		if (!userDataDir.endsWith("/"))
 			userDataDir.concat('/');

@@ -188,6 +188,12 @@ public:
 	void applyForce( const Coord3D *force );		///< add the given acceleration
 
 	const Coord3D *getPosition() { return &m_pos; }
+	// Hypersonic @feature smooth movement (Generals Hypersonic D-309 step 2): where to draw the particle. A particle
+	// emitted in the latest logic step from a unit that is drawn between its last two logic positions would be ahead
+	// of the drawn model; the part of that step not drawn yet waits at the drawn emitter (the nozzle), so a trail and a
+	// glow stay on the model. Older particles and everything at 30 / 30 are drawn where they are. Client only.
+	void setDrawLead( DrawableID emitter, Real lead );
+	const Coord3D *getDrawPosition( Coord3D &tmp ) const;
 	Real getSize() { return m_size; }
 	Real getAngle() { return m_angleZ; }
 	Real getAlpha() { return m_alpha; }
@@ -247,6 +253,9 @@ protected:
 	Bool							m_isCulled;														///< status of particle relative to screen bounds
 	Bool							m_xferSystemUnderControl;							///< union tag to signal which field is active for systemUnderControl
 
+	DrawableID				m_drawLeadEmitter;											///< D-309: the drawable it was emitted from (or none)
+	UnsignedInt				m_drawLeadFrame;												///< D-309: logic frame it was emitted in
+	Real							m_drawLead;															///< D-309: where on that frame's emitter step (0 previous, 1 now)
 public:
 	Bool							m_inSystemList;
 	Bool							m_inOverallList;
@@ -609,6 +618,10 @@ protected:
 	// This has to be mutable because of the delayed initialization thing in createSlaveSystem
 	mutable const ParticleSystemTemplate *m_slaveTemplate;		///< if non-null, use this to create a slave system
 
+	// Hypersonic @feature (Generals Hypersonic D-285): the newest particle of a frame starts at the emitter itself, not a
+	// frame's travel behind it. Template only: never saved, drawing only.
+	Bool											m_emitAtParent;
+
 	// template attribute data inherited from ParticleSystemInfo class
 };
 
@@ -667,6 +680,10 @@ public:
 
 	void setSizeMultiplier( Real value ) { m_sizeCoeff = value; }
 	Real getSizeMultiplier() { return m_sizeCoeff; }
+
+	/// Hypersonic @feature (Generals Hypersonic D-060) scale this system's geometry by 'scale': particle sizes and size
+	/// rates, emission volume, velocities, drift and gravity, and (by 'countScale') the burst count. Timing is unchanged.
+	void applyScale( Real scale, Real countScale );
 
 	/// Force a burst of particles to be emitted immediately.
 	void trigger () { m_burstDelayLeft = 0; m_delayLeft = 0;}
@@ -809,6 +826,8 @@ protected:
 	Bool							m_isFirstPos;													///< true if this system hasn't been drawn before.
 	Bool							m_isSaveable;													///< true if this system should be saved/loaded
 	Bool							m_skipParentXfrm;											///< true if this system is already in world space.
+	Real							m_lastEmitLead;												///< D-309: the last generated particle's place on the emitter step
+	DrawableID getDrawLeadEmitter() const;							///< D-309: the drawable a particle emitted now leaves from (or none)
 
 
 	// the actual particle system data is inherited from ParticleSystemInfo
