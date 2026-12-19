@@ -1,0 +1,349 @@
+# Generals Hypersonic (D-310): Zero Hour only. Based on GeneralsX's build-linux.yml / build-macos.yml (1.5.1).
+#   linux: compile check of the engine (cheap; catches clang/64-bit errors before the macOS job)
+#   macos: Apple Silicon build, "Generals Hypersonic.app" with the mod inside, ad-hoc signed, checked, zipped
+# The mod comes from a draft release asset of this repository (a zip with Hypersonic.big, Install_Final.bmp and
+# mod_version.txt), uploaded by the main repository's `python tools/hypersonic.py mac`, which passes its id here.
+# Built without Generals Online (SAGE_USE_NGMP=OFF: the modded engine never talks to their servers) and without
+# GeneralsX's update checker; LAN and skirmish stay.
+name: Build Hypersonic
+
+on:
+  workflow_dispatch:
+    inputs:
+      mod_asset_id:
+        description: "Release asset id of hypersonic-mod.zip (blank: engine-only app)"
+        required: false
+        default: ""
+      linux:
+        description: "Run the Linux compile check"
+        type: boolean
+        default: true
+      macos:
+        description: "Build the macOS app"
+        type: boolean
+        default: true
+  push:
+    branches:
+      - hypersonic-mac
+    paths:
+      - 'Core/**'
+      - 'GeneralsMD/**'
+      - 'Dependencies/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'vcpkg.json'
+      - 'scripts/build/macos/**'
+      - 'resources/**'
+      - 'assets/**'
+      - '.github/workflows/build-hypersonic.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  linux:
+    name: Linux compile (z_generals)
+    if: github.event_name == 'push' || inputs.linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PRESET: linux64-deploy
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Cache vcpkg
+        uses: actions/cache@v5
+        with:
+          path: /opt/vcpkg
+          key: vcpkg-linux-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json') }}
+          restore-keys: |
+            vcpkg-linux-${{ runner.os }}-
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-zh-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-zh-
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build git curl ca-certificates zip unzip tar pkg-config ccache \
+            python3 python3-pip python3-dev autoconf automake autoconf-archive libtool libltdl-dev \
+            libasound2-dev libpulse-dev libaudio-dev libavcodec-dev libavformat-dev libavutil-dev \
+            libswresample-dev libswscale-dev libpng-dev zlib1g-dev libfribidi-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev libthai-dev libpipewire-0.3-dev libwayland-dev \
+            libdecor-0-dev liburing-dev libvulkan-dev
+
+      - name: Bootstrap vcpkg
+        run: |
+          if [ ! -f /opt/vcpkg/vcpkg ]; then
+            sudo mkdir -p /opt/vcpkg && sudo chown "$USER" /opt/vcpkg
+            git clone https://github.com/microsoft/vcpkg.git /opt/vcpkg
+            git -C /opt/vcpkg checkout ffc071e0c08432c60c9b64f00334c0227667931b
+            /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          fi
+          echo "VCPKG_ROOT=/opt/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Configure
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          cmake --preset "${PRESET}" -DSAGE_USE_NGMP=OFF -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_linux.log
+
+      - name: Build z_generals
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          # -k 0: list every compile error of the round, not only the first
+          cmake --build "build/${PRESET}" --target z_generals -- -k 0 2>&1 | tee logs/build_zh_linux.log
+
+      - name: Errors summary
+        if: failure()
+        run: |
+          grep -E "error:|Error " logs/build_zh_linux.log | sort -u | head -200 || true
+
+      - name: Verify binary
+        run: |
+          file "build/${PRESET}/GeneralsMD/GeneralsXZH"
+          ls -lh "build/${PRESET}/GeneralsMD/GeneralsXZH"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-linux
+          path: logs/
+          retention-days: 7
+
+  macos:
+    name: macOS app (Apple Silicon)
+    if: github.event_name == 'push' || inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write   # read the draft release asset that carries the mod
+    env:
+      PRESET: macos-vulkan
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch the mod (draft release asset)
+        if: github.event_name == 'workflow_dispatch' && inputs.mod_asset_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.mod_asset_id }}
+        run: |
+          mkdir -p hypersonic-mod
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/octet-stream" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" -o hypersonic-mod.zip
+          unzip -o hypersonic-mod.zip -d hypersonic-mod
+          ls -l hypersonic-mod
+          test -f hypersonic-mod/Hypersonic.big
+          echo "HYPERSONIC_MOD_DIR=${GITHUB_WORKSPACE}/hypersonic-mod" >> "$GITHUB_ENV"
+          echo "HYPERSONIC_REQUIRE_MOD=1" >> "$GITHUB_ENV"
+          echo "MOD_VERSION=$(cat hypersonic-mod/mod_version.txt 2>/dev/null || echo unknown)" >> "$GITHUB_ENV"
+
+      - name: Cache brew packages
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-macos-hypersonic-${{ hashFiles('.github/workflows/build-hypersonic.yml') }}
+          restore-keys: |
+            brew-macos-hypersonic-
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: 'ffc071e0c08432c60c9b64f00334c0227667931b'
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: vcpkg-bincache-${{ runner.os }}-arm64-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          restore-keys: |
+            vcpkg-bincache-${{ runner.os }}-arm64-
+
+      - name: Configure vcpkg cache directory
+        run: |
+          cacheDir="${{ github.workspace }}/vcpkg-bincache"
+          mkdir -p "$cacheDir"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          export HOMEBREW_NO_REQUIRE_TAP_TRUST=1
+          brew update
+          xcode-select -p
+          brew install cmake ninja meson pkg-config ccache
+          brew install autoconf autoconf-archive automake libtool
+          brew install ffmpeg libbluray gnutls librist srt libssh zeromq libvpx webp jpeg-xl dav1d opencore-amr \
+            snappy aom libvmaf lame xz aribb24 libpng
+          brew install freetype fontconfig
+          brew install protobuf abseil openssl@3
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || echo '/opt/homebrew/opt/openssl@3')"
+          echo "OPENSSL_ROOT_DIR=$OPENSSL_PREFIX" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$OPENSSL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+          brew install glslang
+          brew install sdl3
+
+      - name: Cache Vulkan SDK
+        id: cache-vulkan
+        uses: actions/cache@v5
+        with:
+          path: ~/VulkanSDK
+          key: vulkan-sdk-macos-1.4.341.1
+
+      - name: Install Vulkan SDK
+        if: steps.cache-vulkan.outputs.cache-hit != 'true'
+        run: |
+          VULKAN_ZIP="/tmp/vulkansdk-macos-1.4.341.1.zip"
+          VULKAN_URL="https://sdk.lunarg.com/sdk/download/1.4.341.1/mac/vulkansdk-macos-1.4.341.1.zip"
+          EXPECTED_SHA256="632cbe96c8ed6ed00c6ce25e3a7738c466134f76586e1c51f1419410d7f9042e"
+          for attempt in 1 2 3; do
+            rm -f "$VULKAN_ZIP"
+            if curl -L --max-time 300 --retry 2 -o "$VULKAN_ZIP" "$VULKAN_URL"; then
+              [ "$(shasum -a 256 "$VULKAN_ZIP" | awk '{print $1}')" = "$EXPECTED_SHA256" ] && break
+            fi
+            sleep 15
+          done
+          [ "$(shasum -a 256 "$VULKAN_ZIP" | awk '{print $1}')" = "$EXPECTED_SHA256" ]
+          mkdir -p /tmp/vulkan-extract
+          unzip -q -o "$VULKAN_ZIP" -d /tmp/vulkan-extract
+          INSTALLER="$(find /tmp/vulkan-extract -path '*.app/Contents/MacOS/vulkansdk-macOS-*' -type f | head -1)"
+          "$INSTALLER" --root "$HOME/VulkanSDK/1.4.341.1" --accept-licenses --default-answer --confirm-command install
+          rm -rf /tmp/vulkan-extract "$VULKAN_ZIP"
+
+      - name: Set Vulkan SDK
+        run: |
+          VULKAN_SDK="$HOME/VulkanSDK/1.4.341.1/macOS"
+          test -f "$VULKAN_SDK/lib/libMoltenVK.dylib"
+          echo "VULKAN_SDK=$VULKAN_SDK" >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-macos-zh-${{ github.sha }}
+          restore-keys: |
+            ccache-macos-zh-
+
+      - name: Configure
+        env:
+          VCPKG_DEFAULT_TRIPLET: arm64-osx
+          CC: clang
+          CXX: clang++
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          cmake --preset "${PRESET}" -DSAGE_USE_NGMP=OFF -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_macos.log
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: ${{ steps.vcpkg_cache.outputs.cache-primary-key }}
+
+      - name: Build z_generals
+        run: |
+          set -o pipefail
+          cmake --build "build/${PRESET}" --target z_generals -j "$(sysctl -n hw.ncpu)" -- -k 0 2>&1 | tee logs/build_zh_macos.log
+
+      - name: Errors summary
+        if: failure()
+        run: |
+          grep -E "error:|Error " logs/build_zh_macos.log | sort -u | head -200 || true
+
+      - name: Verify binary
+        run: |
+          BINARY="build/${PRESET}/GeneralsMD/GeneralsXZH"
+          file "$BINARY" | tee /dev/stderr | grep -q "Mach-O 64-bit executable arm64"
+
+      - name: Bundle "Generals Hypersonic.app"
+        run: |
+          set -o pipefail
+          ./scripts/build/macos/bundle-macos-zh.sh 2>&1 | tee logs/bundle_zh_macos.log
+          test -f macos-arm64-GeneralsHypersonic.zip
+
+      - name: Check the app (signature, libraries, mod, start without game data)
+        run: |
+          set -o pipefail
+          rm -rf /tmp/check && mkdir -p /tmp/check
+          ditto -x -k macos-arm64-GeneralsHypersonic.zip /tmp/check
+          APP="/tmp/check/Generals Hypersonic.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          BIN="$APP/Contents/Resources/bin/GeneralsHypersonic"
+          LIB="$APP/Contents/Resources/lib"
+          test -f "$APP/Contents/Resources/bin/generalsx.big"
+          if [ -n "${HYPERSONIC_MOD_DIR:-}" ]; then
+            cmp "$APP/Contents/Resources/bin/Hypersonic.big" "$HYPERSONIC_MOD_DIR/Hypersonic.big"
+            echo "mod inside: $(cat "$APP/Contents/Resources/mod_version.txt" 2>/dev/null)"
+          fi
+          # every non-system library a Mach-O file in the app needs must be inside the app
+          missing=0
+          while IFS= read -r -d '' f; do
+            file "$f" | grep -q Mach-O || continue
+            while IFS= read -r dep; do
+              case "$dep" in /System/*|/usr/lib/*) continue;; esac
+              base="$(basename "$dep")"
+              if [ ! -e "$LIB/$base" ] && [ ! -e "$APP/Contents/Resources/bin/$base" ]; then
+                echo "MISSING: $base (needed by ${f#$APP/})"; missing=1
+              fi
+            done < <(otool -L "$f" | awk 'NR>1 {print $1}')
+          done < <(find "$APP" -type f -print0)
+          [ "$missing" = "0" ]
+          # start without game data: dyld must load everything; the game then stops for the missing data
+          mkdir -p /tmp/nodata
+          set +e
+          CNC_GENERALS_ZH_PATH=/tmp/nodata CNC_GENERALS_PATH=/tmp/nodata HOME=/tmp/nodatahome \
+            perl -e 'alarm 60; exec @ARGV' "$APP/Contents/MacOS/run.sh" -win -headless > logs/nodata_start.log 2>&1
+          status=$?
+          set -e
+          echo "exit status $status"; tail -40 logs/nodata_start.log
+          if grep -E "dyld|Library not loaded|image not found|Symbol not found" logs/nodata_start.log; then
+            echo "dynamic loading failed"; exit 1
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-macos
+          path: logs/
+          retention-days: 7
+
+      - name: Upload app
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64-GeneralsHypersonic.zip
+          path: macos-arm64-GeneralsHypersonic.zip
+          archive: false
+          retention-days: 14
+          if-no-files-found: error

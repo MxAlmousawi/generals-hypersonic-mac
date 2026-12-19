@@ -37,6 +37,7 @@
 #include "Common/GameMemory.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/Registry.h"
+#include "Common/WorkingDirectory.h"
 
 #include "Utility/endian_compat.h"
 
@@ -1014,6 +1015,22 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 
 void BIGFileSystem::loadMods()
 {
+#ifndef _WIN32
+	// Hypersonic @feature (D-310) GeneralsX's own archive (its menu and FX additions) ships inside the app next to the
+	// binary instead of being copied into the player's Zero Hour folder at each start (D-134: the mod never writes
+	// there). Mounted before the mod archive, so the mod's files win over it and it wins over the retail archives.
+	{
+		Char gxPath[_MAX_PATH];
+		if (rts::WorkingDirectory::getExecutableDirectory(gxPath, ARRAY_SIZE(gxPath))
+			&& strlen(gxPath) + strlen("generalsx.big") < ARRAY_SIZE(gxPath))
+		{
+			strcat(gxPath, "generalsx.big");
+			if (TheLocalFileSystem->doesFileExist(gxPath))
+				loadOneArchiveFile(AsciiString(gxPath), TRUE);
+		}
+	}
+#endif
+
 	if (TheGlobalData->m_modBIG.isNotEmpty())
 	{
 		ArchiveFile *archiveFile = openArchiveFile(TheGlobalData->m_modBIG.str());

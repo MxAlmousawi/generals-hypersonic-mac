@@ -19,7 +19,12 @@ DXVK_D3D8_LIB_MESON="${BUILD_DIR}/_deps/dxvk-build-macos/src/d3d8/libdxvk_d3d8.0
 DXVK_D3D9_LIB_MESON="${BUILD_DIR}/_deps/dxvk-build-macos/src/d3d9/libdxvk_d3d9.0.dylib"
 BINARY_SRC="${BUILD_DIR}/GeneralsMD/GeneralsXZH"
 DXVK_CONF_SRC="${PROJECT_ROOT}/resources/dxvk/dxvk.conf"
-OUTPUT_ZIP="${PROJECT_ROOT}/macos-arm64-GeneralsXZH.zip"
+OUTPUT_ZIP="${PROJECT_ROOT}/macos-arm64-GeneralsHypersonic.zip"
+# Hypersonic @feature (D-310) the mod files to put inside the app: a folder with Hypersonic.big, Install_Final.bmp
+# (the green splash) and mod_version.txt (made by the main repo's `python tools/hypersonic.py mac`). Without it the
+# app is engine-only, unless HYPERSONIC_REQUIRE_MOD=1 (CI), which then fails.
+HYPERSONIC_MOD_DIR="${HYPERSONIC_MOD_DIR:-}"
+HYPERSONIC_REQUIRE_MOD="${HYPERSONIC_REQUIRE_MOD:-0}"
 
 DXVK_D3D8_LIB="${DXVK_D3D8_LIB_INSTALL}"
 DXVK_D3D9_LIB="${DXVK_D3D9_LIB_INSTALL}"
@@ -187,8 +192,10 @@ else
 fi
 
 # GeneralsX @feature Copilot 19/03/2026 Produce a macOS .app bundle with internal runtime env defaults.
-APP_NAME="GeneralsXZH"
+# Hypersonic @feature (D-310) the app is "Generals Hypersonic.app"; the binary inside is GeneralsHypersonic
+APP_NAME="Generals Hypersonic"
 APP_DIR_NAME="${APP_NAME}.app"
+BIN_NAME="GeneralsHypersonic"
 INCLUDE_EXTERNAL_DYLIBS="${GX_BUNDLE_INCLUDE_EXTERNAL_DYLIBS:-1}"
 
 echo "Bundling ${APP_NAME} (macOS ARM64)"
@@ -222,19 +229,19 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>GeneralsXZH</string>
+    <string>Generals Hypersonic</string>
     <key>CFBundleDisplayName</key>
-    <string>GeneralsXZH</string>
+    <string>Generals Hypersonic</string>
     <key>CFBundleIdentifier</key>
-    <string>com.generalsx.generalsxzh</string>
+    <string>io.github.mxalmousawi.generalshypersonic</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>1.0.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>1.0.0</string>
     <key>CFBundleExecutable</key>
     <string>run.sh</string>
     <key>CFBundleIconFile</key>
-    <string>generalsx-zh_icon.png</string>
+    <string>hypersonic-zh_icon.png</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
@@ -248,13 +255,13 @@ PLIST
 echo "  Staging files to ${APP_DIR}..."
 
 # Binary
-echo "  + GeneralsXZH"
-cp "${BINARY_SRC}" "${BIN_DIR}/GeneralsXZH"
-chmod +x "${BIN_DIR}/GeneralsXZH"
+echo "  + ${BIN_NAME}"
+cp "${BINARY_SRC}" "${BIN_DIR}/${BIN_NAME}"
+chmod +x "${BIN_DIR}/${BIN_NAME}"
 
 # Icon
-echo "  + Icon (generalsx-zh_icon.png)"
-cp "${PROJECT_ROOT}/assets/generalsx-zh_icon.png" "${RESOURCES_DIR}/"
+echo "  + Icon (hypersonic-zh_icon.png, the Iran emblem)"
+cp "${PROJECT_ROOT}/assets/hypersonic-zh_icon.png" "${RESOURCES_DIR}/"
 
 # SDL3
 echo "  + libSDL3"
@@ -297,7 +304,7 @@ fi
 if [[ "${INCLUDE_EXTERNAL_DYLIBS}" == "1" ]]; then
     echo "  + scanning for external dylibs (Homebrew/system extras)"
     collect_external_dylibs "${LIB_DIR}" \
-        "${BIN_DIR}/GeneralsXZH" \
+        "${BIN_DIR}/${BIN_NAME}" \
         "${LIB_DIR}/libSDL3.0.dylib" \
         "${LIB_DIR}/libSDL3_image.0.4.0.dylib" \
         "${LIB_DIR}/libgamespy.dylib" \
@@ -350,7 +357,26 @@ echo "  + generalsx.big"
 GENERALSX_BIG="${BUILD_DIR}/generalsx.big"
 python3 "${PROJECT_ROOT}/scripts/tooling/build_big.py" pack "${PROJECT_ROOT}/assets/generalsx-big" "${GENERALSX_BIG}"
 if [[ -f "${GENERALSX_BIG}" ]]; then
-    cp "${GENERALSX_BIG}" "${RESOURCES_DIR}/generalsx.big"
+    # Hypersonic @feature (D-310) next to the binary: the engine mounts it from there (BIGFileSystem::loadMods),
+    # nothing is copied into the player's Zero Hour folder (D-134)
+    cp "${GENERALSX_BIG}" "${BIN_DIR}/generalsx.big"
+fi
+
+# Hypersonic @feature (D-310) the mod, inside the app before the signing step below (nothing may be added after it)
+if [[ -n "${HYPERSONIC_MOD_DIR}" && -f "${HYPERSONIC_MOD_DIR}/Hypersonic.big" ]]; then
+    echo "  + Hypersonic.big (mod $(cat "${HYPERSONIC_MOD_DIR}/mod_version.txt" 2>/dev/null || echo unknown))"
+    cp "${HYPERSONIC_MOD_DIR}/Hypersonic.big" "${BIN_DIR}/Hypersonic.big"
+    if [[ -f "${HYPERSONIC_MOD_DIR}/Install_Final.bmp" ]]; then
+        cp "${HYPERSONIC_MOD_DIR}/Install_Final.bmp" "${BIN_DIR}/Install_Final.bmp"
+    fi
+    if [[ -f "${HYPERSONIC_MOD_DIR}/mod_version.txt" ]]; then
+        cp "${HYPERSONIC_MOD_DIR}/mod_version.txt" "${RESOURCES_DIR}/mod_version.txt"
+    fi
+elif [[ "${HYPERSONIC_REQUIRE_MOD}" == "1" ]]; then
+    echo "ERROR: HYPERSONIC_REQUIRE_MOD=1 but no Hypersonic.big in HYPERSONIC_MOD_DIR='${HYPERSONIC_MOD_DIR}'" >&2
+    exit 1
+else
+    echo "WARNING: no Hypersonic.big (HYPERSONIC_MOD_DIR unset): engine-only app"
 fi
 
 # GeneralsX @bugfix Copilot 24/03/2026 Bundle Fontconfig config so FreeType/Fontconfig font matching works in app launcher runtime.
@@ -471,27 +497,30 @@ fi
 if [[ -d "${CNC_GENERALS_ZH_PATH}" ]]; then
     cd "${CNC_GENERALS_ZH_PATH}"
 
-    if [[ -f "${RESOURCES_DIR}/generalsx.big" ]]; then
-        _stage_tmp="generalsx.big.tmp.$$"
-        rm -f "${_stage_tmp}" 2>/dev/null || true
-        if cp -f "${RESOURCES_DIR}/generalsx.big" "${_stage_tmp}" 2>/dev/null && mv -f "${_stage_tmp}" "generalsx.big" 2>/dev/null; then
-            rm -f "Data/INI/FXListGeneralsX.ini" "Window/Menus/ExtrasMenu.wnd" 2>/dev/null || true
-        else
-            rm -f "${_stage_tmp}" 2>/dev/null || true
-        fi
-    fi
+    # Hypersonic @feature (D-310, D-134) nothing is copied into the Zero Hour folder: GeneralsX's generalsx.big stays
+    # in the app next to the binary and the engine mounts it from there.
 
     # SagePatch INI override: the engine now auto-creates SagePatch.ini with
     # defaults in the user data directory on first run.
 fi
 
-"${BIN_DIR}/GeneralsXZH" "$@" 2>&1 | grep --line-buffered -v "Unimplemented render state D3DRS_PATCHSEGMENTS" | grep --line-buffered -v "No accelerated colorspace conversion"
+# Hypersonic @feature (D-310) load the mod from the app with -mod (an absolute path), unless the command line names
+# one; HYPERSONIC_BIG=/path/to/Hypersonic.big tries another build of the mod without a new app.
+MOD_ARGS=()
+_has_mod=0
+for _arg in "$@"; do
+    [[ "${_arg}" == "-mod" ]] && _has_mod=1
+done
+_mod_big="${HYPERSONIC_BIG:-${BIN_DIR}/Hypersonic.big}"
+if [[ "${_has_mod}" == "0" && -f "${_mod_big}" ]]; then
+    MOD_ARGS=(-mod "${_mod_big}")
+fi
+
+"${BIN_DIR}/GeneralsHypersonic" "${MOD_ARGS[@]}" "$@" 2>&1 | grep --line-buffered -v "Unimplemented render state D3DRS_PATCHSEGMENTS" | grep --line-buffered -v "No accelerated colorspace conversion"
 exit ${PIPESTATUS[0]}
 WRAPPER
 chmod +x "${MACOS_DIR}/run.sh"
 
-# Keep compatibility with direct calls using the game name.
-ln -sf run.sh "${MACOS_DIR}/GeneralsXZH"
 
 # GeneralsX @bugfix Meeseeks 07/12/2026 Ad-hoc sign bundled dylibs, inner Mach-O binary, and .app bundle (Issue #486).
 # codesign --deep skips Contents/Resources/{bin,lib}, so inner Mach-O binaries must be signed explicitly before sealing the bundle.
@@ -502,9 +531,9 @@ while IFS= read -r -d '' dylib_path; do
     codesign --verify --strict "${dylib_path}"
 done < <(find "${LIB_DIR}" -type f -name "*.dylib" -print0)
 
-chmod u+w "${BIN_DIR}/GeneralsXZH"
-codesign --force --sign - "${BIN_DIR}/GeneralsXZH"
-codesign --verify --strict "${BIN_DIR}/GeneralsXZH"
+chmod u+w "${BIN_DIR}/${BIN_NAME}"
+codesign --force --sign - "${BIN_DIR}/${BIN_NAME}"
+codesign --verify --strict "${BIN_DIR}/${BIN_NAME}"
 
 codesign --force --sign - "${APP_DIR}"
 codesign --verify --deep --strict "${APP_DIR}"
@@ -515,7 +544,7 @@ cat > "${STAGE_DIR}/run.sh" << 'RUNNER'
 #!/bin/bash
 # GeneralsX @feature Copilot 19/03/2026 Helper runner for launching the generated .app from terminal.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-exec "${SCRIPT_DIR}/GeneralsXZH.app/Contents/MacOS/run.sh" "$@"
+exec "${SCRIPT_DIR}/Generals Hypersonic.app/Contents/MacOS/run.sh" "$@"
 RUNNER
 chmod +x "${STAGE_DIR}/run.sh"
 
