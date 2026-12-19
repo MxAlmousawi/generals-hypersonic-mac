@@ -62,6 +62,8 @@ struct PlayingAudio
 	// GeneralsX @bugfix elmeriniemela 17/10/2026 Paused by pauseAudio(), not finished.
 	Bool m_paused;
 	Int m_framesFaded;
+	UnsignedInt m_fadeOutStartMs;	///< Hypersonic @feature (D-186) fadeOutAudioEvent: start time (ms)
+	UnsignedInt m_fadeOutMs;		///< Hypersonic @feature (D-186) fade length, 0 = not fading out
 
 	PlayingAudio() :
 		m_sound(NULL),
@@ -70,7 +72,9 @@ struct PlayingAudio
 		m_audioEventRTS(NULL),
 		m_requestStop(false),
 		m_paused(false),
-		m_framesFaded(0)
+		m_framesFaded(0),
+		m_fadeOutStartMs(0),
+		m_fadeOutMs(0)
 	{ }
 };
 
@@ -107,6 +111,7 @@ public:
 	virtual void pauseAmbient(Bool shouldPause);
 
 	virtual void killAudioEventImmediately(AudioHandle audioEvent);
+	virtual void fadeOutAudioEvent(AudioHandle audioEvent, UnsignedInt milliseconds);	///< Hypersonic @feature (D-186)
 
 	virtual void stopAllAmbientsBy(Object *objID);
 	virtual void stopAllAmbientsBy(Drawable *drawID);
@@ -154,6 +159,7 @@ public:
 	virtual void processRequestList(void);
 	virtual void processPlayingList(void);
 	virtual void processFadingList(void);
+	Bool updateFadeOut(PlayingAudio *playing);	///< Hypersonic @feature (D-186) TRUE when the fade is over (stop it)
 	virtual void processStoppedList(void);
 
 

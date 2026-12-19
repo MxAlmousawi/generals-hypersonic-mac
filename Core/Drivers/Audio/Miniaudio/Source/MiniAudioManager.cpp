@@ -35,6 +35,7 @@
 /*---------------------------------------------------------------------------*/
 
 #include "Lib/BaseType.h"
+#include <chrono>	// Hypersonic (D-186) fade timing
 #define MINIAUDIO_IMPLEMENTATION
 #include "MiniAudioManager.h"
 #include "MiniAudioStream.h"
@@ -710,6 +711,52 @@ void MiniAudioManager::killAudioEventImmediately(AudioHandle audioEvent)
 			return;
 		}
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-186, ported from the Miles driver for D-310): fade a playing 2D or 3D sound out over
+// `milliseconds`, then stop it (processPlayingList lowers its volume each update; a 3D sound keeps following its object).
+// Still a pending request, a stream, or 0 ms: stopped at once as killAudioEventImmediately.
+static UnsignedInt hypersonicAudioNowMs()
+{
+	return (UnsignedInt)std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void MiniAudioManager::fadeOutAudioEvent(AudioHandle audioEvent, UnsignedInt milliseconds)
+{
+	if (milliseconds > 0)
+	{
+		for (std::list<PlayingAudio *>::iterator it = m_playingSounds.begin(); it != m_playingSounds.end(); ++it)
+		{
+			PlayingAudio *playing = (*it);
+			if (!playing || !playing->m_audioEventRTS || playing->m_type == PAT_Stream)
+				continue;
+			if (playing->m_audioEventRTS->getPlayingHandle() == audioEvent)
+			{
+				if (playing->m_fadeOutMs == 0)
+				{
+					playing->m_fadeOutStartMs = hypersonicAudioNowMs();
+					playing->m_fadeOutMs = milliseconds;
+				}
+				return;
+			}
+		}
+	}
+	killAudioEventImmediately(audioEvent);
+}
+
+Bool MiniAudioManager::updateFadeOut(PlayingAudio *playing)
+{
+	if (playing->m_fadeOutMs == 0)
+		return FALSE;
+	const UnsignedInt elapsed = hypersonicAudioNowMs() - playing->m_fadeOutStartMs;
+	if (elapsed >= playing->m_fadeOutMs)
+		return TRUE;
+	const Real volume = getEffectiveVolume(playing->m_audioEventRTS.Peek()) * (1.0f - (Real)elapsed / (Real)playing->m_fadeOutMs);
+	if (playing->m_sound)
+		ma_sound_set_volume(playing->m_sound, volume);
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1407,6 +1454,14 @@ void MiniAudioManager::processPlayingList(void)
 			if (pos && playing->m_sound) {
 				ma_sound_set_position(playing->m_sound, pos->x, pos->y, pos->z);
 			}
+		}
+
+		// Hypersonic @feature (D-186) a fading sound gets quieter each update, then stops
+		if (updateFadeOut(playing)) {
+			if (playing->m_sound) ma_sound_stop(playing->m_sound);
+			it = m_playingSounds.erase(it);
+			releasePlayingAudio(playing);
+			continue;
 		}
 
 		++it;
