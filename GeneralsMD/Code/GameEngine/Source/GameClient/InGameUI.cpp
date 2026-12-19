@@ -27,8 +27,7 @@
 // Author: Michael S. Booth, March 2001
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-#include "PreRTS.h"
-#include "GameLogic/Module/JetAIUpdate.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #define DEFINE_SHADOW_NAMES
 
@@ -160,10 +159,6 @@ static Bool kindOfUnitSelection( Drawable *test, void *userData )
 		if (!object)
 			return FALSE;
 
-		const JetAIUpdate* jet = object->getAI() ? object->getAI()->getJetAIUpdate() : nullptr;
-		if (jet && jet->isGazaGuarding())
-			return FALSE; // Hypersonic D-246: Q and select-all-aircraft on screen/map
-
 		Bool isKindOfMatch = object->isKindOfMulti(data->m_mustbeSet, data->m_mustbeClear);
 
 		// only select objects if not already selected
@@ -219,10 +214,6 @@ static Bool similarUnitSelection( Drawable *test, void *userData )
 		// safe unless you've verified that there is a valid object.
 		if (!object)
 			return FALSE;
-
-		const JetAIUpdate* jet = object->getAI() ? object->getAI()->getJetAIUpdate() : nullptr;
-		if (jet && jet->isGazaGuarding())
-			return FALSE; // Hypersonic D-246 (Codex review): double-click select-same-type skips guarding Gazas too
 
 		Bool isEquivalent = object->getTemplate()->isEquivalentTo( selectedType );
 		if( data->isCarBomb && !isEquivalent && object->testStatus( OBJECT_STATUS_IS_CARBOMB ) )
@@ -1489,8 +1480,7 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 			radius = w ? w->getContinueAttackRange() : 0.0f;
 			break;
 		case RADIUSCURSOR_GUARD_AREA:
-			radius = obj->getAI() && obj->getAI()->getJetAIUpdate() && obj->getAI()->getJetAIUpdate()->supportsGazaGuard()
-				? obj->getVisionRange() : AIGuardMachine::getStdGuardRange(obj);
+			radius = AIGuardMachine::getStdGuardRange(obj);
 			break;
 		case RADIUSCURSOR_FRIENDLY_SPECIALPOWER:
 		case RADIUSCURSOR_OFFENSIVE_SPECIALPOWER:
@@ -4833,9 +4823,6 @@ Bool InGameUI::canSelectedObjectsDoSpecialPower( const CommandButton *command, c
 	//3) NEED_TARGET_POS
 	Bool doAtPosition = BitIsSet( command->getOptions(), NEED_TARGET_POS );
 	Bool doAtObject = BitIsSet( command->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET );
-	// D-246 Almas permits both an object and bare ground; object flags are alternatives.
-	if (spTemplate->getSpecialPowerType() == SPECIAL_IRAN_ALMAS_STRIKE && !objectToInteractWith)
-		doAtObject = FALSE;
 
 	//Sanity checks
 	if( doAtObject && !objectToInteractWith )

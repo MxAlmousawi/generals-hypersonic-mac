@@ -4615,9 +4615,9 @@ static Object* findLeadInterceptTarget( const Object *obj, const AttackPriorityI
 //-------------------------------------------------------------------------------------------------
 Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuringIdle )
 {
-	// Hypersonic D-246: guarding Gaza uses only its deterministic ground/spot scan.
+	// Hypersonic @feature (D-300): a Gaza circling its spot picks its own targets (JetAIUpdate fixed orbit), never a mood target.
 	const JetAIUpdate* jet = getJetAIUpdate();
-	if (jet && jet->isGazaGuarding())
+	if (jet && jet->isFixedOrbiting())
 		return nullptr;
 	Object *obj = getObject();
 

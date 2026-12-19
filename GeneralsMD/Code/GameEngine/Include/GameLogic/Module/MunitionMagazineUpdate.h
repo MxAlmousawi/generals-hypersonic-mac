@@ -36,6 +36,12 @@
 //         is sold); a captured facility keeps them for the captor. ComputerRestockReserve lets a computer player
 //         buy munitions here to keep its launchers fed while it keeps that much money.
 //
+//         Hypersonic @feature Direct launch (D-300): a stored munition type with no Launchers (the Gaza) waits in the
+//         magazine and its launch creates it straight away at DirectLaunchPoint (facility-relative X/Y, Z above the
+//         facility) and sends it to the target point; a fixed-orbit jet (JetAIUpdate FixedOrbit) circles there.
+//         A computer owner (Iran) launches its stored ones over its own base defenses and buys one for each
+//         defense that has none.
+//
 //         Other launcher kinds implement MunitionMagazineInterface themselves: the Ballistic Missile Facility's
 //         TEL bays and Fattah silo gates are MissileLaunchSiteUpdate (D-040).
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -129,6 +135,7 @@ public:
 	UnsignedInt									m_loadFrames;					///< default time to load one launcher (LoadTime, msec in INI)
 	Int													m_simultaneousLoads;	///< launchers loading at once
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
+	Coord3D											m_directLaunchPoint;	///< Hypersonic @feature (D-300) where a munition without launchers appears
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -200,6 +207,9 @@ private:
 	};
 
 	Int findMunitionIndex( const ThingTemplate *munition ) const;
+	Bool isDirectLaunch( const ThingTemplate *munition ) const;	///< Hypersonic @feature (D-300) stored type without launchers
+	Object *launchDirect( const ThingTemplate *munition, const Coord3D *pos );	///< Hypersonic @feature (D-300)
+	void deployForComputer( Bool buy, Int reserve );	///< Hypersonic @feature (D-300) Iran AI: Gazas over its own base defenses
 	Int findEmptyLauncher( const ThingTemplate *munition ) const;	///< -1: none
 	Object *getOccupant( const Launcher &launcher ) const;
 	Bool isReadyToLaunch( const Launcher &launcher ) const;	///< a munition waits on it, free to launch now

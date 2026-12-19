@@ -137,8 +137,9 @@ const char* const SpecialPowerMaskType::s_bitNameList[] =
 	"SPECIAL_MUNITION_LAUNCH_5",
 	"SPECIAL_MUNITION_LAUNCH_6",
 	"SPECIAL_MUNITION_LAUNCH_7",	// Hypersonic @feature (D-245)
-	"SPECIAL_IRAN_ALMAS_STRIKE", // Hypersonic @feature (D-246)
-	"SPECIAL_IRAN_GAZA_GUARD", // Hypersonic @feature (D-246 Update 6)
+	"SPECIAL_MUNITION_LAUNCH_8",	// Hypersonic @feature (D-300) Gaza
+	"SPECIAL_IRAN_ALMAS_STRIKE",	// Hypersonic (D-300): unused, only so older saves load
+	"SPECIAL_IRAN_GAZA_GUARD",
 	"SPECIAL_IRAN_GAZA_RELEASE",
 
 	nullptr

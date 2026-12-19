@@ -395,12 +395,6 @@ Real SpecialPowerModule::getPercentReady() const
 
 Bool SpecialPowerModule::startsReady() const
 {
-	// Hypersonic @fix (D-246): retail compatibility suppresses StartsReady for stock
-	// powers. Gaza is new and must be ready on creation, not after its first 45 s.
-	if (getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_IRAN_ALMAS_STRIKE ||
-		getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_IRAN_GAZA_GUARD ||
-		getSpecialPowerTemplate()->getSpecialPowerType() == SPECIAL_IRAN_GAZA_RELEASE)
-		return getSpecialPowerModuleData()->m_startsReady;
 #if RETAIL_COMPATIBLE_CRC
 	return false;
 #endif

@@ -3773,7 +3773,7 @@ void ControlBar::drawSpecialPowerShortcutMultiplierText()
 			Bool showSingle = FALSE;
 #if RTS_ZEROHOUR
 			// Hypersonic @feature Launch facility buttons (D-039) count loaded munitions: show every count, 1 too.
-			if( spTemplate && spTemplate->getSpecialPowerType() >= SPECIAL_MUNITION_LAUNCH_1 && spTemplate->getSpecialPowerType() <= SPECIAL_MUNITION_LAUNCH_7 )	// D-245: 7 = Qadr
+			if( spTemplate && spTemplate->getSpecialPowerType() >= SPECIAL_MUNITION_LAUNCH_1 && spTemplate->getSpecialPowerType() <= SPECIAL_MUNITION_LAUNCH_8 )	// D-245: 7 = Qadr, D-300: 8 = Gaza
 				showSingle = TRUE;
 #endif
 			if( numReady > 1 || (showSingle && numReady == 1) ) // Lorenzen changed... Displaying a "1" is superfluous
@@ -3812,7 +3812,7 @@ Bool ControlBar::isStickyLaunchCommand( const CommandButton *command )
 	if( spTemplate == nullptr )
 		return FALSE;
 	SpecialPowerType type = spTemplate->getSpecialPowerType();
-	return type >= SPECIAL_MUNITION_LAUNCH_1 && type <= SPECIAL_MUNITION_LAUNCH_7;	// D-245: 7 = Qadr
+	return type >= SPECIAL_MUNITION_LAUNCH_1 && type <= SPECIAL_MUNITION_LAUNCH_8;	// D-245: 7 = Qadr, D-300: 8 = Gaza
 #else
 	return FALSE;
 #endif

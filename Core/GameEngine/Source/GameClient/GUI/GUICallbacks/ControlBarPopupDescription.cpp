@@ -355,6 +355,13 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 					if( magazine )
 					{
 						UnicodeString status;
+						if( magazine->getLauncherCount( thingTemplate ) == 0 )
+						{
+							// Hypersonic @feature (D-300) a type without launchers (the Gaza) is launched straight from storage
+							status.format( TheGameText->fetch( "TOOLTIP:MunitionMagazineStoredStatus" ).str(),
+								magazine->getStoredSize(), magazine->getCapacity(), magazine->getStoredCount( thingTemplate ) );
+						}
+						else
 						status.format( TheGameText->fetch( "TOOLTIP:MunitionMagazineStatus" ).str(),
 							magazine->getStoredSize(), magazine->getCapacity(),
 							magazine->getLoadedCount( thingTemplate, FALSE ), magazine->getLauncherCount( thingTemplate ) );

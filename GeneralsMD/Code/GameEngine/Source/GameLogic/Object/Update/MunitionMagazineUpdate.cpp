@@ -27,12 +27,14 @@
 #include "Common/Player.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
+#include "Common/Upgrade.h"
 #include "Common/Xfer.h"
 #include "GameLogic/HypersonicScenario.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BehaviorModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/CruiseFlightUpdate.h"
+#include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/MunitionMagazineUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Object.h"
@@ -49,6 +51,7 @@ MunitionMagazineUpdateModuleData::MunitionMagazineUpdateModuleData()
 	m_loadFrames = 0;
 	m_simultaneousLoads = 1;
 	m_computerRestockReserve = -1;
+	m_directLaunchPoint.zero();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -99,6 +102,7 @@ void MunitionMagazineUpdateModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "LoadTime",								INI::parseDurationUnsignedInt,	nullptr, offsetof( MunitionMagazineUpdateModuleData, m_loadFrames ) },
 		{ "SimultaneousLoads",			INI::parseInt,									nullptr, offsetof( MunitionMagazineUpdateModuleData, m_simultaneousLoads ) },
 		{ "ComputerRestockReserve",	INI::parseInt,									nullptr, offsetof( MunitionMagazineUpdateModuleData, m_computerRestockReserve ) },
+		{ "DirectLaunchPoint",			INI::parseCoord3D,							nullptr, offsetof( MunitionMagazineUpdateModuleData, m_directLaunchPoint ) },	// Hypersonic @feature (D-300)
 		{ nullptr, nullptr, nullptr, 0 }
 	};
 
@@ -176,6 +180,14 @@ Bool MunitionMagazineUpdate::storesMunition( const ThingTemplate *munition ) con
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Direct launch (D-300): a stored type that no launcher takes (the Gaza) is launched straight
+// from the magazine.
+Bool MunitionMagazineUpdate::isDirectLaunch( const ThingTemplate *munition ) const
+{
+	return storesMunition( munition ) && getLauncherCount( munition ) == 0;
+}
+
+//-------------------------------------------------------------------------------------------------
 Int MunitionMagazineUpdate::getCapacity() const
 {
 	return getMunitionMagazineUpdateModuleData()->m_capacity;
@@ -227,8 +239,9 @@ void MunitionMagazineUpdate::addMunition( const ThingTemplate *munition )
 		return;
 
 	// Hypersonic @feature Pad overflow (D-080): one that does not fit the magazine waits for its launcher (the
-	// purchase was allowed because an empty launcher of its type was free for it)
-	if( getStoredSize() + getMunitionSize( munition ) <= getCapacity() )
+	// purchase was allowed because an empty launcher of its type was free for it). Hypersonic @feature (D-300) a
+	// direct-launch type has no launcher: it always goes into the magazine (its purchase needed the room).
+	if( isDirectLaunch( munition ) || getStoredSize() + getMunitionSize( munition ) <= getCapacity() )
 		m_magazine.push_back( munition );
 	else
 		m_overflow.push_back( munition );
@@ -327,6 +340,15 @@ Bool MunitionMagazineUpdate::isReadyToLaunch( const Launcher &launcher ) const
 //-------------------------------------------------------------------------------------------------
 Int MunitionMagazineUpdate::getLoadedCount( const ThingTemplate *munition, Bool readyOnly ) const
 {
+	// Hypersonic @feature Direct launch (D-300): every stored one is ready to go
+	if( munition != nullptr && isDirectLaunch( munition ) )
+	{
+		const Object *facility = getObject();
+		if( readyOnly && facility->isDisabled() )
+			return 0;
+		return getStoredCount( munition );
+	}
+
 	Int count = 0;
 	for( std::vector<Launcher>::const_iterator it = m_launchers.begin(); it != m_launchers.end(); ++it )
 	{
@@ -471,12 +493,73 @@ Bool MunitionMagazineUpdate::canLaunchAt( const ThingTemplate *munition, const C
 {
 	if( munition == nullptr )
 		return FALSE;
+	if( isDirectLaunch( munition ) )	// Hypersonic @feature (D-300)
+		return getLoadedCount( munition, TRUE ) > 0;
 	for( std::vector<Launcher>::const_iterator it = m_launchers.begin(); it != m_launchers.end(); ++it )
 	{
 		if( munition->isEquivalentTo( it->m_munition ) && isReadyToLaunch( *it ) )
 			return TRUE;
 	}
 	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Direct launch (D-300): the oldest stored one of this type leaves the magazine as a new object
+// at DirectLaunchPoint (facility-relative X/Y, Z above the facility), facing the target point, as if the facility had
+// produced it there, and flies to the point; a fixed-orbit jet (the Gaza) circles it for life.
+//-------------------------------------------------------------------------------------------------
+Object *MunitionMagazineUpdate::launchDirect( const ThingTemplate *munition, const Coord3D *pos )
+{
+	Object *facility = getObject();
+	Player *player = facility->getControllingPlayer();
+	if( munition == nullptr || pos == nullptr || player == nullptr || facility->isEffectivelyDead() || facility->isDisabled() )
+		return nullptr;
+
+	std::vector<const ThingTemplate*>::iterator stored = m_magazine.begin();
+	while( stored != m_magazine.end() && !munition->isEquivalentTo( *stored ) )
+		++stored;
+	if( stored == m_magazine.end() )
+		return nullptr;
+
+	Object *obj = TheThingFactory->newObject( *stored, player->getDefaultTeam() );
+	if( obj == nullptr )
+		return nullptr;
+	m_magazine.erase( stored );
+	obj->setProducer( facility );
+
+	const Coord3D &local = getMunitionMagazineUpdateModuleData()->m_directLaunchPoint;
+	const Coord3D *base = facility->getPosition();
+	const Real angle = facility->getOrientation();
+	const Real c = Cos( angle );
+	const Real s = Sin( angle );
+	Coord3D start;
+	start.x = base->x + c * local.x - s * local.y;
+	start.y = base->y + s * local.x + c * local.y;
+	start.z = base->z + local.z;
+	obj->setPosition( &start );
+	obj->setOrientation( (Real)atan2( pos->y - start.y, pos->x - start.x ) );
+
+	// like ProductionUpdate: creation voice, score and stats
+	AudioEventRTS voiceCreated = *obj->getTemplate()->getVoiceCreated();
+	voiceCreated.setObjectID( obj->getID() );
+	TheAudio->addAudioEvent( &voiceCreated );
+
+	player->onUnitCreated( facility, obj );
+	for( BehaviorModule **m = obj->getBehaviorModules(); *m; ++m )
+	{
+		CreateModuleInterface *create = (*m)->getCreate();
+		if( create )
+			create->onBuildComplete();
+	}
+	player->getAcademyStats()->recordProduction( obj, facility );
+
+	AIUpdateInterface *ai = obj->getAI();
+	JetAIUpdate *jet = ai != nullptr ? ai->getJetAIUpdate() : nullptr;
+	if( jet != nullptr && jet->supportsFixedOrbit() )
+		jet->startFixedOrbit( *pos );
+	else if( ai != nullptr )
+		ai->aiMoveToPosition( pos, CMD_FROM_AI );
+	return obj;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -487,6 +570,8 @@ Bool MunitionMagazineUpdate::launchMunition( const ThingTemplate *munition, Obje
 {
 	if( munition == nullptr || pos == nullptr || getObject()->isEffectivelyDead() )
 		return FALSE;
+	if( isDirectLaunch( munition ) )	// Hypersonic @feature (D-300)
+		return launchDirect( munition, pos ) != nullptr;
 
 	Int best = -1;
 	Real bestTurn = 0.0f;
@@ -535,6 +620,10 @@ void MunitionMagazineUpdate::restockForComputer()
 		|| now < m_nextRestockFrame || m_munitions.empty() )
 		return;
 	m_nextRestockFrame = now + RESTOCK_CHECK_FRAMES;
+
+	// Hypersonic @feature (D-300) Iran AI: a stored Gaza goes up over a base defense at once
+	if( player->getSide() == "Iran" )
+		deployForComputer( FALSE, 0 );
 
 	ProductionUpdateInterface *pu = facility->getProductionUpdateInterface();
 	if( pu == 0 || pu->getProductionCount() > 0 )
@@ -606,6 +695,111 @@ void MunitionMagazineUpdate::restockForComputer()
 			return;
 		if( pu->queueCreateUnit( munition, pu->requestUniqueUnitID() ) ) return;
 	}
+
+	// Hypersonic @feature (D-300) every drone pad is fed: a Gaza for a base defense that has none
+	deployForComputer( TRUE, reserve );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-300) Iran AI Gazas. They circle over the player's own base defenses (KINDOF_FS_BASE_DEFENSE
+// structures: the Dehlavieh ATGM bunkers and Khordad-15 SAM sites), one over each: a defense is covered while a
+// fixed-orbit jet of the player circles within GAZA_COVER_RADIUS of it. A stored one is launched over the uncovered
+// defense farthest from this facility (the outer ones first); with 'buy', one is bought for it when none is stored
+// or being made here and the money covers it, its computer upgrade (the Almas) and 'reserve'.
+//-------------------------------------------------------------------------------------------------
+namespace
+{
+	struct ComputerOrbitScan
+	{
+		std::vector<Object*>	m_defenses;
+		std::vector<Coord3D>	m_orbits;
+	};
+
+	void scanComputerOrbits( Object *obj, void *userData )
+	{
+		ComputerOrbitScan *scan = (ComputerOrbitScan *)userData;
+		if( obj->isEffectivelyDead() || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) )
+			return;
+		if( obj->isKindOf( KINDOF_STRUCTURE ) && obj->isKindOf( KINDOF_FS_BASE_DEFENSE ) )
+		{
+			scan->m_defenses.push_back( obj );
+			return;
+		}
+		const AIUpdateInterface *ai = obj->getAI();
+		const JetAIUpdate *jet = ai != nullptr ? ai->getJetAIUpdate() : nullptr;
+		if( jet != nullptr && jet->getFixedOrbitCenter() != nullptr )
+			scan->m_orbits.push_back( *jet->getFixedOrbitCenter() );
+	}
+}
+
+void MunitionMagazineUpdate::deployForComputer( Bool buy, Int reserve )
+{
+	enum { GAZA_COVER_RADIUS = 200 };
+	Object *facility = getObject();
+	Player *player = facility->getControllingPlayer();
+	const ThingTemplate *orbiter = nullptr;
+	for( size_t i = 0; i < m_munitions.size() && orbiter == nullptr; ++i )
+	{
+		if( m_munitions[i] != nullptr && isDirectLaunch( m_munitions[i] ) )
+			orbiter = m_munitions[i];
+	}
+	if( orbiter == nullptr || player == nullptr || facility->isDisabled() )
+		return;
+
+	ComputerOrbitScan scan;
+	player->iterateObjects( scanComputerOrbits, &scan );
+	const Coord3D *home = facility->getPosition();
+	Object *best = nullptr;
+	Real bestDist = -1.0f;
+	for( size_t d = 0; d < scan.m_defenses.size(); ++d )
+	{
+		const Coord3D *at = scan.m_defenses[d]->getPosition();
+		Bool covered = FALSE;
+		for( size_t o = 0; o < scan.m_orbits.size() && !covered; ++o )
+		{
+			const Real dx = scan.m_orbits[o].x - at->x;
+			const Real dy = scan.m_orbits[o].y - at->y;
+			covered = dx * dx + dy * dy <= (Real)(GAZA_COVER_RADIUS * GAZA_COVER_RADIUS);
+		}
+		const Real dx = at->x - home->x;
+		const Real dy = at->y - home->y;
+		const Real dist = dx * dx + dy * dy;
+		if( !covered && dist > bestDist )
+		{
+			best = scan.m_defenses[d];
+			bestDist = dist;
+		}
+	}
+	if( best == nullptr )
+		return;
+
+	if( getStoredCount( orbiter ) > 0 )
+	{
+		launchDirect( orbiter, best->getPosition() );
+		return;
+	}
+	if( !buy )
+		return;
+
+	ProductionUpdateInterface *pu = facility->getProductionUpdateInterface();
+	if( pu == nullptr || pu->getProductionCount() > 0 || getStoredSize() + getMunitionSize( orbiter ) > getCapacity() )
+		return;
+	Int cost = orbiter->calcCostToBuild( player ) + reserve;
+	const ModuleInfo &info = orbiter->getBehaviorModuleInfo();
+	for( Int m = 0; m < info.getCount(); ++m )
+	{
+		if( info.getNthName( m ) == "JetAIUpdate" )
+		{
+			const JetAIUpdateModuleData *data = (const JetAIUpdateModuleData *)info.getNthData( m );
+			const UpgradeTemplate *upgrade = data != nullptr && data->m_fixedOrbitComputerUpgrade.isNotEmpty()
+				? TheUpgradeCenter->findUpgrade( data->m_fixedOrbitComputerUpgrade ) : nullptr;
+			if( upgrade != nullptr )
+				cost += upgrade->calcCostToBuild( player );
+		}
+	}
+	if( (Int)player->getMoney()->countMoney() < cost )
+		return;
+	pu->queueCreateUnit( orbiter, pu->requestUniqueUnitID() );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -712,7 +906,11 @@ UpdateSleepTime MunitionMagazineUpdate::update()
 	restockForComputer();
 
 	// launchers free up when a munition flies off or is destroyed, so keep watching while anything waits
-	if( busy || !m_magazine.empty() || !m_overflow.empty() )
+	// (Hypersonic @feature (D-300) a stored direct-launch one waits for its launch order, not for a launcher)
+	Bool waiting = !m_overflow.empty();
+	for( size_t k = 0; k < m_magazine.size() && !waiting; ++k )
+		waiting = !isDirectLaunch( m_magazine[k] );
+	if( busy || waiting )
 		return UPDATE_SLEEP_NONE;
 
 	const Player *player = obj->getControllingPlayer();

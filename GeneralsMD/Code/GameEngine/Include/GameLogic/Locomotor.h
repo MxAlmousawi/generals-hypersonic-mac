@@ -142,7 +142,7 @@ public:
 	// Hypersonic @feature read access for the SAM lead-intercept profile (Generals Hypersonic D-038)
 	Real getMaxSpeed() const { return m_maxSpeed; }
 	Real getAcceleration() const { return m_acceleration; }
-	Real getCirclingRadius() const { return m_circlingRadius; } // D-246 fixed guard reach
+	Real getCirclingRadius() const { return m_circlingRadius; } // Hypersonic @feature (D-300) radius of a fixed orbit
 	LocomotorAppearance getAppearance() const { return m_appearance; }
 
 protected:

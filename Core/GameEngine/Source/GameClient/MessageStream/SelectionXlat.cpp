@@ -127,8 +127,8 @@ Bool CanSelectDrawable( const Drawable *draw, Bool dragSelecting )
 	const Object *obj = draw->getObject();
 #if RTS_ZEROHOUR
 	const JetAIUpdate* jet = obj->getAI() ? obj->getAI()->getJetAIUpdate() : nullptr;
-	if (dragSelecting && jet && jet->isGazaGuarding())
-		return FALSE; // Hypersonic D-246: direct click still works
+	if (dragSelecting && jet && jet->isFixedOrbiting())
+		return FALSE; // Hypersonic @feature (D-246, D-300): a circling Gaza is selected only by a direct click, never by a drag box
 #endif
 
 	if( obj->isEffectivelyDead() && !obj->isKindOf(KINDOF_ALWAYS_SELECTABLE))

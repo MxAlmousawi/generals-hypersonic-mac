@@ -63,7 +63,8 @@ public:
 	Real										m_lockonBlinky;
 	UnsignedInt							m_returnToBaseIdleTime;						///< if we're idle for this long, return to base
 	Int m_returnToBaseWeaponSlot; ///< Hypersonic D-246: optional ammo-return slot; WEAPONSLOT_COUNT keeps stock all-weapons rule.
-	Bool m_gazaGuardMode; ///< Hypersonic @feature (D-246 Update 6), opt-in only.
+	Bool										m_fixedOrbit;											///< Hypersonic @feature (D-300) circles one spot for life, fires its own weapons (the Gaza)
+	AsciiString							m_fixedOrbitComputerUpgrade;			///< Hypersonic @feature (D-300) object upgrade a computer owner buys on it (the Almas)
 	Bool										m_returnWhenVictimDies;						///< Hypersonic @feature (D-039) if f, a runway jet whose victim dies stays idle where it is
 
 	JetAIUpdateModuleData();
@@ -96,13 +97,13 @@ public:
 	virtual Bool isIdle() const override;
 	virtual Bool isTaxiingToParking() const override; //only applies to jets interacting with runways.
 	virtual Bool isReloading() const;
-	Bool supportsGazaGuard() const { return getJetAIUpdateModuleData()->m_gazaGuardMode; }
-	Bool isGazaGuarding() const { return m_gazaGuarding; }
-	void setGazaGuardPosition(const Coord3D& pos);
-	void releaseGazaGuard();
-	Bool canReachFromGazaGuard(const Coord3D& pos, WeaponSlotType slot) const;
-	void prepareGazaGuardStrike(const Coord3D& pos);
-	void approachGazaGuardStrike(const Coord3D& pos);
+	// Hypersonic @feature Fixed orbit (D-300, the Gaza): launched to a spot, it circles there until shot down. It takes no
+	// move or stop order; an attack order only names the target its weapons take first. Its weapons fire by themselves
+	// from the orbit at what is in their range (it never leaves the orbit to attack).
+	Bool supportsFixedOrbit() const { return getJetAIUpdateModuleData()->m_fixedOrbit; }
+	Bool isFixedOrbiting() const { return m_orbiting; }
+	const Coord3D* getFixedOrbitCenter() const { return m_orbiting ? &m_orbitCenter : nullptr; }
+	void startFixedOrbit(const Coord3D& center);
 
 	virtual Bool isAllowedToMoveAwayFromUnit() const override;
 	virtual Bool getSneakyTargetingOffset(Coord3D* offset) const override;
@@ -181,18 +182,17 @@ private:
 	Coord3D									m_landingPosForHelipadStuff;
 	Bool										m_enginesOn;					///<
 
-	// Hypersonic @feature (D-246 Update 6): same object/producer/parking reservation.
-	Bool m_gazaGuarding;
-	Bool m_gazaReturning;
-	Bool m_gazaHasReturnPosition;
-	Coord3D m_gazaGuardPosition;
-	Coord3D m_gazaReturnPosition;
-	ObjectID m_gazaGuardTarget;
-	UnsignedInt m_gazaNextGuardScan;
+	// Hypersonic @feature Fixed orbit (D-300)
+	Bool										m_orbiting;											///< circling m_orbitCenter for life
+	Coord3D									m_orbitCenter;									///< the spot it was launched to
+	ObjectID								m_orbitPriorityTarget;					///< the target a player (or script) attack order named
+	ObjectID								m_orbitVictim[2];								///< PRIMARY / SECONDARY: the target each weapon fires at
+	UnsignedInt							m_orbitNextScan[2];							///< PRIMARY / SECONDARY: next search for a target
+	UnsignedInt							m_orbitNextUpgradeCheck;				///< computer owner: next look at its FixedOrbitComputerUpgrade
 	void doJetCommand(const AICommandParms* parms);
-	void rememberGazaReturnPosition(const AICommandParms* parms);
-	void updateGazaGuard();
-	void refreshGazaCommandSet();
+	void updateFixedOrbit();
+	Real getFixedOrbitRadius() const;
+	Coord3D getFixedOrbitGoal() const;
 	void getProducerLocation();
 	void buildLockonDrawableIfNecessary();
 	void doLandingCommand(Object *airfield, CommandSourceType cmdSource);

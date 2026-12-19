@@ -135,9 +135,12 @@ enum SpecialPowerType CPP_11(: Int)
 	SPECIAL_MUNITION_LAUNCH_5,
 	SPECIAL_MUNITION_LAUNCH_6,
 	SPECIAL_MUNITION_LAUNCH_7,	// Hypersonic @feature (D-245) Qadr cluster missile
+	SPECIAL_MUNITION_LAUNCH_8,	// Hypersonic @feature (D-300) Gaza: launched from the Drone Facility's storage to a spot
 
-	SPECIAL_IRAN_ALMAS_STRIKE, // Hypersonic @feature (D-246) Gaza guided strike
-	SPECIAL_IRAN_GAZA_GUARD, // Hypersonic @feature (D-246 Update 6)
+	// Hypersonic (D-300, Codex review): the D-246 Gaza abilities are gone; their names stay only so a save that has them
+	// in an object's special power mask still loads (BitFlags::xfer rejects an unknown name). Nothing uses them.
+	SPECIAL_IRAN_ALMAS_STRIKE,
+	SPECIAL_IRAN_GAZA_GUARD,
 	SPECIAL_IRAN_GAZA_RELEASE,
 
 	SPECIALPOWER_COUNT,

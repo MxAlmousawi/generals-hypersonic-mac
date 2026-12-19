@@ -4459,6 +4459,18 @@ void Object::xfer( Xfer *xfer )
 		xfer->xferSnapshot(&m_weaponSet);
 
 		m_specialPowerBits.xfer( xfer );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			// Hypersonic @bugfix (D-300, Codex review): a save from before a special power module was added (the Drone
+			// Facility's Gaza launch) keeps the old mask; add the bits of the modules this object has now
+			for( BehaviorModule** m = m_behaviors; *m; ++m )
+			{
+				SpecialPowerModuleInterface* sp = (*m)->getSpecialPower();
+				const SpecialPowerTemplate *spTemplate = sp ? sp->getSpecialPowerTemplate() : nullptr;
+				if( spTemplate )
+					SET_SPECIALPOWERMASK( m_specialPowerBits, spTemplate->getSpecialPowerType() );
+			}
+		}
 
 		xfer->xferAsciiString(&m_commandSetStringOverride);
 

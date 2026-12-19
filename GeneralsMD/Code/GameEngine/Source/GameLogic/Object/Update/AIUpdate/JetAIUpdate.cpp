@@ -30,12 +30,13 @@
 #define DEFINE_WEAPONSLOTTYPE_NAMES
 
 #include "Common/ActionManager.h"
+#include "Common/BuildAssistant.h"
 #include "Common/Player.h"
-#include "GameClient/ControlBar.h"
 #include "Common/GlobalData.h"
 #include "Common/MiscAudio.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
+#include "Common/Upgrade.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -45,10 +46,11 @@
 #include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/ParkingPlaceBehavior.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
-#include "GameLogic/Module/SpecialAbilityUpdate.h"
+#include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"
 
 const Real BIGNUM = 99999.0f;
@@ -172,39 +174,6 @@ protected:
 		return false;
 	}
 };
-
-//-------------------------------------------------------------------------------------------------
-// Hypersonic (D-246, Codex review): a free drone pad for a homeless Gaza, found WITHOUT reserving (the stock
-// PartitionFilterHasParkingPlace reserves a space on every candidate it tests); the return flight reserves it.
-class PartitionFilterFreeDronePad : public PartitionFilter
-{
-private:
-	const ThingTemplate* m_jetTemplate;
-public:
-	PartitionFilterFreeDronePad(const ThingTemplate* t) : m_jetTemplate(t) { }
-protected:
-#if defined(RTS_DEBUG)
-	virtual const char* debugGetName() override { return "PartitionFilterFreeDronePad"; }
-#endif
-	virtual Bool allow(Object *objOther) override
-	{
-		ParkingPlaceBehaviorInterface* pp = getPP(objOther->getID());
-		return pp != nullptr && pp->hasParkingKindRestriction() && pp->hasAvailableSpaceFor(m_jetTemplate);
-	}
-};
-
-static Object* findFreeDronePad(Object* jet)
-{
-	PartitionFilterAcceptByKindOf					filterKind(MAKE_KINDOF_MASK(KINDOF_FS_AIRFIELD), KINDOFMASK_NONE);
-	PartitionFilterRejectByObjectStatus		filterStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNDER_CONSTRUCTION ), OBJECT_STATUS_MASK_NONE );
-	PartitionFilterRejectByObjectStatus		filterStatusTwo( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_SOLD ), OBJECT_STATUS_MASK_NONE );
-	PartitionFilterRelationship						filterTeam(jet, PartitionFilterRelationship::ALLOW_ALLIES);
-	PartitionFilterAlive									filterAlive;
-	PartitionFilterSameMapStatus					filterMapStatus(jet);
-	PartitionFilterFreeDronePad						filterPad(jet->getTemplate());
-	PartitionFilter *filters[] = { &filterKind, &filterStatus, &filterStatusTwo, &filterTeam, &filterAlive, &filterPad, &filterMapStatus, nullptr };
-	return ThePartitionManager->getClosestObject( jet, HUGE_DIST, FROM_CENTER_2D, filters );
-}
 
 //-------------------------------------------------------------------------------------------------
 static Object* findSuitableAirfield(Object* jet)
@@ -1867,7 +1836,7 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 	m_lockonAngleSpin = 720;
 	m_returnToBaseIdleTime = 0;
 	m_returnWhenVictimDies = true;
-	m_gazaGuardMode = false;
+	m_fixedOrbit = false;
 	m_returnToBaseWeaponSlot = WEAPONSLOT_COUNT;
 }
 
@@ -1897,7 +1866,8 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 		{ "LockonAngleSpin",							INI::parseAngleReal, nullptr, offsetof( JetAIUpdateModuleData, m_lockonAngleSpin ) },
 		{ "LockonBlinky",									INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_lockonBlinky ) },
 		{ "ReturnToBaseIdleTime",					INI::parseDurationUnsignedInt, nullptr, offsetof( JetAIUpdateModuleData, m_returnToBaseIdleTime ) },
-		{ "GazaGuardMode", INI::parseBool, nullptr, offsetof(JetAIUpdateModuleData, m_gazaGuardMode) }, // Hypersonic D-246
+		{ "FixedOrbit",										INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_fixedOrbit ) },	// Hypersonic @feature (D-300)
+		{ "FixedOrbitComputerUpgrade",		INI::parseAsciiString, nullptr, offsetof( JetAIUpdateModuleData, m_fixedOrbitComputerUpgrade ) },	// Hypersonic @feature (D-300)
 		{ "ReturnToBaseWeaponSlot", INI::parseIndexList, TheWeaponSlotTypeNames, offsetof(JetAIUpdateModuleData, m_returnToBaseWeaponSlot) },
 		{ "ReturnWhenVictimDies",					INI::parseBool, nullptr, offsetof( JetAIUpdateModuleData, m_returnWhenVictimDies ) },	// Hypersonic @feature (D-039)
 		{ nullptr, nullptr, nullptr, 0 }
@@ -1933,13 +1903,15 @@ JetAIUpdate::JetAIUpdate( Thing *thing, const ModuleData* moduleData ) : AIUpdat
 
 	m_producerLocation.zero();
 	m_enginesOn = TRUE;
-	m_gazaGuarding = false;
-	m_gazaReturning = false;
-	m_gazaHasReturnPosition = false;
-	m_gazaGuardPosition.zero();
-	m_gazaReturnPosition.zero();
-	m_gazaGuardTarget = INVALID_ID;
-	m_gazaNextGuardScan = 0;
+	m_orbiting = false;
+	m_orbitCenter.zero();
+	m_orbitPriorityTarget = INVALID_ID;
+	for (Int i = 0; i < 2; ++i)
+	{
+		m_orbitVictim[i] = INVALID_ID;
+		m_orbitNextScan[i] = 0;
+	}
+	m_orbitNextUpgradeCheck = 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2056,65 +2028,11 @@ UpdateSleepTime JetAIUpdate::update()
 
 	ParkingPlaceBehaviorInterface* pp = getPP(getObject()->getProducerID());
 
-	// Hypersonic @feature (D-246 Update 6): empty Gaza always makes a roof sortie,
-	// then returns to a position rather than resuming/chasing its old victim.
-	if (supportsGazaGuard())
+	// Hypersonic @feature (D-300): a fixed-orbit jet never returns to base; it circles its spot and fires by itself
+	if (supportsFixedOrbit())
 	{
-		m_returnToBaseFrame = 0; // even a pre-Update-6 save must not return for idle
-		StateID state = getStateMachine()->getCurrentStateID();
-		Bool inFlightState = state >= JETAISTATETYPE_FIRST && state <= JETAISTATETYPE_LAST;
-		// Owner test (2026-10-29): only a guarding Gaza flies home by itself when its bombs are gone; in normal mode an
-		// empty Gaza stays under the player's orders (send it home by ordering it onto its Drone Facility).
-		// Codex review (2026-10-29): home destroyed or sold while guarding: re-home to another (drone) pad first.
-		if (m_gazaGuarding && !m_gazaReturning && !pp && !inFlightState && getFlag(ALLOW_AIR_LOCO) && isOutOfSpecialReloadAmmo()
-			&& TheGameLogic->getFrame() % LOGICFRAMES_PER_SECOND == 0)	// a search once a second
-		{
-			Object* airfield = findFreeDronePad(jet);	// no reservation here: RETURNING_FOR_LANDING reserves it
-			if (airfield != nullptr)
-			{
-				jet->setProducer(airfield);
-				pp = getPP(airfield->getID());
-			}
-		}
-		if (m_gazaGuarding && !m_gazaReturning && pp && !inFlightState && getFlag(ALLOW_AIR_LOCO) && isOutOfSpecialReloadAmmo())
-		{
-			// Owner test (2026-10-29): come back to where it was when it left (not an old order spot or the
-			// facility it taxied from); a player order given during the trip still wins (HAS_PENDING_COMMAND).
-			m_gazaReturnPosition = m_gazaGuarding ? m_gazaGuardPosition : *jet->getPosition();
-			m_gazaHasReturnPosition = true;
-			m_gazaReturning = true;
-			m_gazaGuardTarget = INVALID_ID;
-			setFlag(HAS_PENDING_COMMAND, false);
-			setFlag(ALLOW_INTERRUPT_AND_RESUME_OF_CUR_STATE_FOR_RELOAD, false);
-			setFlag(USE_SPECIAL_RETURN_LOCO, true);
-			setLastCommandSource(CMD_FROM_AI);
-			getStateMachine()->setState(RETURNING_FOR_LANDING);
-		}
-		else if (m_gazaReturning && !inFlightState && AIUpdateInterface::isIdle() &&
-			!getFlag(ALLOW_AIR_LOCO) && !isOutOfSpecialReloadAmmo())
-		{
-			m_gazaReturning = false;
-			AICommandParms move(AICMD_MOVE_TO_POSITION, CMD_FROM_AI);
-			move.m_pos = m_gazaGuarding ? m_gazaGuardPosition : m_gazaReturnPosition;
-			if (getFlag(HAS_PENDING_COMMAND))	// guarding: only an accepted in-area attack is ever pending
-			{
-				AICommandParms pending(AICMD_IDLE, CMD_FROM_AI);
-				m_mostRecentCommand.reconstitute(pending);
-				if (pending.m_cmdSource != CMD_FROM_AI && pending.m_cmd != AICMD_IDLE)
-				{
-					move = pending;
-					if (m_gazaGuarding)
-						m_gazaGuardTarget = move.m_obj ? move.m_obj->getID() : INVALID_ID;
-				}
-			}
-			doJetCommand(&move); // existing taxi, takeoff, then pending order
-		}
-		else if (m_gazaReturning && !pp)
-		{
-			// Home destroyed: stock dead-airfield flight remains available, no retry loop.
-			m_gazaReturning = false;
-		}
-		updateGazaGuard();
+		m_returnToBaseFrame = 0;
+		updateFixedOrbit();
 	}
 
 	// If idle & out of ammo, return
@@ -2162,7 +2080,7 @@ UpdateSleepTime JetAIUpdate::update()
 		}
 
 		// note that we might still have weapons with ammo, but still be forced to return to reload.
-		if (!supportsGazaGuard() && isOutOfSpecialReloadAmmo() && getFlag(ALLOW_AIR_LOCO))
+		if (!supportsFixedOrbit() && isOutOfSpecialReloadAmmo() && getFlag(ALLOW_AIR_LOCO))
 		{
 			m_returnToBaseFrame = 0;
 
@@ -2183,7 +2101,7 @@ UpdateSleepTime JetAIUpdate::update()
 			m_mostRecentCommand.reconstitute(parms);
 			setFlag(HAS_PENDING_COMMAND, false);
 
-			doJetCommand(&parms);
+ 			aiDoCommand(&parms);
 		}
 		else if (m_returnToBaseFrame != 0 && now >= m_returnToBaseFrame && getFlag(ALLOW_AIR_LOCO))
 		{
@@ -2205,7 +2123,7 @@ UpdateSleepTime JetAIUpdate::update()
 			pp->setHealee(getObject(), false);
 		}
 		m_returnToBaseFrame = 0;
-		if (!supportsGazaGuard() && getFlag(ALLOW_INTERRUPT_AND_RESUME_OF_CUR_STATE_FOR_RELOAD) &&
+		if (!supportsFixedOrbit() && getFlag(ALLOW_INTERRUPT_AND_RESUME_OF_CUR_STATE_FOR_RELOAD) &&
 						isOutOfSpecialReloadAmmo() && getFlag(ALLOW_AIR_LOCO))
 		{
 			setFlag(USE_SPECIAL_RETURN_LOCO, true);
@@ -2350,10 +2268,10 @@ Bool JetAIUpdate::chooseLocomotorSet(LocomotorSetType wst)
 //-------------------------------------------------------------------------------------------------
 void JetAIUpdate::setLocomotorGoalNone()
 {
-	if (m_gazaGuarding && !m_gazaReturning && m_gazaGuardTarget == INVALID_ID &&
-		getFlag(ALLOW_AIR_LOCO) && !friend_isTakeoffOrLandingInProgress())
+	// Hypersonic @feature (D-300): an idle fixed-orbit jet flies its circle round the spot
+	if (m_orbiting && getFlag(ALLOW_AIR_LOCO) && !friend_isTakeoffOrLandingInProgress())
 	{
-		setLocomotorGoalPositionExplicit(m_gazaGuardPosition);
+		setLocomotorGoalPositionExplicit(getFixedOrbitGoal());
 		return;
 	}
 	if ((getFlag(TAKEOFF_IN_PROGRESS) || getFlag(LANDING_IN_PROGRESS))
@@ -2697,56 +2615,18 @@ Bool JetAIUpdate::isParkedAt(const Object* obj) const
 //-------------------------------------------------------------------------------------------------
 void JetAIUpdate::aiDoCommand(const AICommandParms* parms)
 {
-	// D-246 owner addendum: explicit attacks can leave Guard; plain moves/Stop cannot.
-	if (m_gazaGuarding)
+	// Hypersonic @feature (D-300): a fixed-orbit jet never leaves its spot. Move, stop, guard, enter and every other order
+	// are ignored; an attack order on an object (player or script) only names the target its weapons take first.
+	if (m_orbiting)
 	{
-		const SpecialAbilityUpdate* almas = getObject()->findSpecialAbilityUpdate(SPECIAL_IRAN_ALMAS_STRIKE);
-		if (!m_gazaReturning && parms->m_cmdSource == CMD_FROM_AI && parms->m_cmd == AICMD_IDLE && almas && almas->isActive())
+		if (parms->m_cmdSource != CMD_FROM_AI && parms->m_obj != nullptr && parms->m_obj != getObject() &&
+			(parms->m_cmd == AICMD_ATTACK_OBJECT || parms->m_cmd == AICMD_FORCE_ATTACK_OBJECT))
 		{
-			doJetCommand(parms); // ability preparation/finish, never a player Move/Stop
-			return;
+			m_orbitPriorityTarget = parms->m_obj->getID();
+			m_orbitNextScan[PRIMARY_WEAPON] = 0;
+			m_orbitNextScan[SECONDARY_WEAPON] = 0;
 		}
-		const Coord3D* target = nullptr;
-		if (parms->m_cmdSource != CMD_FROM_AI)
-		{
-			if (parms->m_cmd == AICMD_ATTACK_OBJECT || parms->m_cmd == AICMD_FORCE_ATTACK_OBJECT)
-				target = parms->m_obj ? parms->m_obj->getPosition() : nullptr;
-			else if (parms->m_cmd == AICMD_ATTACK_POSITION || parms->m_cmd == AICMD_ATTACK_AREA)
-				target = &parms->m_pos;
-		}
-		if (!target)
-			return;
-		if (!canReachFromGazaGuard(*target, PRIMARY_WEAPON))
-			releaseGazaGuard();
-		else
-		{
-			if (!m_gazaReturning)
-			{
-				m_gazaGuardTarget = parms->m_obj ? parms->m_obj->getID() : INVALID_ID;
-				doJetCommand(parms);
-			}
-			else
-			{
-				// Codex review (2026-10-29): an in-area attack ordered during the rearm trip is kept for after it.
-				m_mostRecentCommand.store(*parms);
-				setFlag(HAS_PENDING_COMMAND, true);
-			}
-			return;
-		}
-	}
-	if (supportsGazaGuard())
-	{
-		rememberGazaReturnPosition(parms);
-		if (m_gazaReturning)
-		{
-			// Keep the explicit order for after rearm, including its object target.
-			if (parms->m_cmdSource != CMD_FROM_AI)
-			{
-				m_mostRecentCommand.store(*parms);
-				setFlag(HAS_PENDING_COMMAND, true);
-			}
-			return;
-		}
+		return;
 	}
 	doJetCommand(parms);
 }
@@ -2760,13 +2640,6 @@ void JetAIUpdate::doJetCommand(const AICommandParms* parms)
 
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
-
-	if (supportsGazaGuard() && getStateMachine()->getCurrentStateID() == RELOAD_AMMO)
-	{
-		m_mostRecentCommand.store(*parms);
-		setFlag(HAS_PENDING_COMMAND, true);
-		return;
-	}
 
 	// note that we always store this, even if nothing will be "pending".
 	m_mostRecentCommand.store(*parms);
@@ -2785,7 +2658,7 @@ void JetAIUpdate::doJetCommand(const AICommandParms* parms)
 		setFlag(HAS_PENDING_COMMAND, true);
 		return;
 	}
-	else if( !supportsGazaGuard() && parms->m_cmd == AICMD_IDLE && getObject()->isAirborneTarget() && !getObject()->isKindOf( KINDOF_PRODUCED_AT_HELIPAD ) )
+	else if( !supportsFixedOrbit() && parms->m_cmd == AICMD_IDLE && getObject()->isAirborneTarget() && !getObject()->isKindOf( KINDOF_PRODUCED_AT_HELIPAD ) )
 	{
 		getStateMachine()->clear();
 		setLastCommandSource( CMD_FROM_AI );
@@ -2959,15 +2832,13 @@ void JetAIUpdate::crc( Xfer *xfer )
 {
 	// extend base class
 	AIUpdateInterface::crc(xfer);
-	if (supportsGazaGuard())
+	if (supportsFixedOrbit())	// Hypersonic @feature (D-300)
 	{
-		xfer->xferBool(&m_gazaGuarding);
-		xfer->xferBool(&m_gazaReturning);
-		xfer->xferBool(&m_gazaHasReturnPosition);
-		xfer->xferCoord3D(&m_gazaGuardPosition);
-		xfer->xferCoord3D(&m_gazaReturnPosition);
-		xfer->xferObjectID(&m_gazaGuardTarget);
-		xfer->xferUnsignedInt(&m_gazaNextGuardScan);
+		xfer->xferBool(&m_orbiting);
+		xfer->xferCoord3D(&m_orbitCenter);
+		xfer->xferObjectID(&m_orbitPriorityTarget);
+		xfer->xferObjectID(&m_orbitVictim[0]);
+		xfer->xferObjectID(&m_orbitVictim[1]);
 	}
 }
 
@@ -2977,13 +2848,15 @@ void JetAIUpdate::crc( Xfer *xfer )
 	* 1: Initial version
 	* 2: Save engine on/off state.
 	* 3: TheSuperHackers @bugfix Save landing position.
+	* 4: Hypersonic D-246 Gaza guard and return sortie state.
+	* 5: Hypersonic D-300 fixed orbit (replaces the version 4 guard state).
 	*/
 // ------------------------------------------------------------------------------------------------
 void JetAIUpdate::xfer( Xfer *xfer )
 {
 
   // version
-	XferVersion currentVersion = 4; // Hypersonic D-246: guard and return sortie state
+	XferVersion currentVersion = 5; // Hypersonic D-300: fixed orbit
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 
@@ -3039,15 +2912,40 @@ void JetAIUpdate::xfer( Xfer *xfer )
 	{
 		xfer->xferCoord3D(&m_landingPosForHelipadStuff);
 	}
-	if (version >= 4)
+	if (version >= 5)
 	{
-		xfer->xferBool(&m_gazaGuarding);
-		xfer->xferBool(&m_gazaReturning);
-		xfer->xferBool(&m_gazaHasReturnPosition);
-		xfer->xferCoord3D(&m_gazaGuardPosition);
-		xfer->xferCoord3D(&m_gazaReturnPosition);
-		xfer->xferObjectID(&m_gazaGuardTarget);
-		xfer->xferUnsignedInt(&m_gazaNextGuardScan);
+		// Hypersonic @feature (D-300) fixed orbit
+		xfer->xferBool(&m_orbiting);
+		xfer->xferCoord3D(&m_orbitCenter);
+		xfer->xferObjectID(&m_orbitPriorityTarget);
+		xfer->xferObjectID(&m_orbitVictim[0]);
+		xfer->xferObjectID(&m_orbitVictim[1]);
+		xfer->xferUnsignedInt(&m_orbitNextScan[0]);
+		xfer->xferUnsignedInt(&m_orbitNextScan[1]);
+		xfer->xferUnsignedInt(&m_orbitNextUpgradeCheck);
+	}
+	else if (version == 4)
+	{
+		// the D-246 guard state of an older save (written for every jet): a guarding Gaza circles its guard spot; any
+		// other fixed-orbit jet starts circling where it is on its next update
+		Bool guarding = false, returning = false, hasReturnPosition = false;
+		Coord3D guardPosition, returnPosition;
+		guardPosition.zero();
+		returnPosition.zero();
+		ObjectID guardTarget = INVALID_ID;
+		UnsignedInt nextGuardScan = 0;
+		xfer->xferBool(&guarding);
+		xfer->xferBool(&returning);
+		xfer->xferBool(&hasReturnPosition);
+		xfer->xferCoord3D(&guardPosition);
+		xfer->xferCoord3D(&returnPosition);
+		xfer->xferObjectID(&guardTarget);
+		xfer->xferUnsignedInt(&nextGuardScan);
+		if (supportsFixedOrbit() && guarding)
+		{
+			m_orbiting = true;
+			m_orbitCenter = guardPosition;
+		}
 	}
 }
 
@@ -3056,8 +2954,9 @@ void JetAIUpdate::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void JetAIUpdate::loadPostProcess()
 {
-	if (supportsGazaGuard())
-		refreshGazaCommandSet();
+	// Hypersonic (D-300, Codex review): a D-246 Gaza saved with its guard command set override gets its own set again
+	if (supportsFixedOrbit())
+		getObject()->setCommandSetStringOverride(AsciiString::TheEmptyString);
 	//When drawables are created, so are their ambient sounds. After loading, only turn off the
 	//ambient sound if the engine is off.
 	if( !m_enginesOn )
@@ -3073,221 +2972,201 @@ void JetAIUpdate::loadPostProcess()
 	AIUpdateInterface::loadPostProcess();
 }
 
-// Hypersonic @feature (D-246 Update 6): no replacement, RNG or client-driven state.
-void JetAIUpdate::refreshGazaCommandSet()
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature Fixed orbit (D-300, the Gaza). Launched by its facility (MunitionMagazineUpdate) to a spot, the
+// jet circles that spot until it is shot down: no move, stop or return order, no landing. Its weapons fire by themselves
+// from the orbit at what is in their range; an attack order only names the target they take first.
+// All logic-side and deterministic: no random numbers, no client state.
+//-------------------------------------------------------------------------------------------------
+void JetAIUpdate::startFixedOrbit(const Coord3D& center)
 {
-	getObject()->setCommandSetStringOverride(m_gazaGuarding ? "IranAirGazaGuardCommandSet" : "IranAirGazaCommandSet");
-	if (TheControlBar)
-		TheControlBar->markUIDirty();
-}
-
-void JetAIUpdate::setGazaGuardPosition(const Coord3D& pos)
-{
-	if (!supportsGazaGuard() || m_gazaGuarding)
+	if (!supportsFixedOrbit())
 		return;
-	m_gazaGuarding = true;
-	m_gazaGuardPosition = pos;
-	m_gazaReturnPosition = pos;
-	m_gazaHasReturnPosition = true;
-	m_gazaGuardTarget = INVALID_ID;
-	m_gazaNextGuardScan = 0;
-	setFlag(HAS_PENDING_COMMAND, false);	// no normal-mode order carries over into Guard
-	refreshGazaCommandSet();
-	if (!m_gazaReturning)
+	m_orbiting = true;
+	m_orbitCenter = center;
+	m_orbitCenter.z = TheTerrainLogic->getGroundHeight(center.x, center.y);
+	m_orbitPriorityTarget = INVALID_ID;
+	for (Int i = 0; i < 2; ++i)
 	{
-		AICommandParms move(AICMD_MOVE_TO_POSITION, CMD_FROM_AI);
-		move.m_pos = pos;
-		doJetCommand(&move);
+		m_orbitVictim[i] = INVALID_ID;
+		m_orbitNextScan[i] = 0;
 	}
-}
-
-void JetAIUpdate::releaseGazaGuard()
-{
-	if (!supportsGazaGuard() || !m_gazaGuarding)
-		return;
-	m_gazaGuarding = false;
-	m_gazaGuardTarget = INVALID_ID;
-	refreshGazaCommandSet();
-	if (!m_gazaReturning)
-	{
-		AICommandParms stop(AICMD_IDLE, CMD_FROM_AI);
-		doJetCommand(&stop);
-	}
-}
-
-// Manual reach includes the existing 450 guard area and weapons reachable from the orbit.
-// No current aircraft position is used: the boundary stays fixed while circling/rearming.
-Bool JetAIUpdate::canReachFromGazaGuard(const Coord3D& pos, WeaponSlotType slot) const
-{
-	const Weapon* weapon = getObject()->getWeaponInWeaponSlot(slot);
-	Real orbit = 0.0f;
-	// Use the flight template even when currently taxiing on the roof.
-	LocomotorTemplateMap::const_iterator normal = getJetAIUpdateModuleData()->m_locomotorTemplates.find(LOCOMOTORSET_NORMAL);
-	const LocomotorTemplateVector empty;
-	const LocomotorTemplateVector& flight = normal != getJetAIUpdateModuleData()->m_locomotorTemplates.end() ? normal->second : empty;
-	if (!flight.empty())
-		orbit = fabsf(flight.front()->getCirclingRadius());
-	const Real reach = __max(getObject()->getVisionRange(), orbit +
-		(weapon ? weapon->getTemplate()->getUnmodifiedAttackRange() : 0.0f));
-	const Real dx = pos.x - m_gazaGuardPosition.x;
-	const Real dy = pos.y - m_gazaGuardPosition.y;
-	return dx*dx + dy*dy <= reach*reach;
-}
-
-void JetAIUpdate::prepareGazaGuardStrike(const Coord3D& pos)
-{
-	if (!m_gazaGuarding)
-		return;
-	if (!canReachFromGazaGuard(pos, SECONDARY_WEAPON))
-	{
-		m_gazaReturnPosition = pos;
-		m_gazaHasReturnPosition = true;
-		releaseGazaGuard();
-		return;
-	}
-	// An in-area manual strike interrupts auto-bombing without leaving Guard.
-	m_gazaGuardTarget = INVALID_ID;
-	if (!m_gazaReturning)
-	{
-		AICommandParms idle(AICMD_IDLE, CMD_FROM_AI);
-		doJetCommand(&idle);
-	}
-}
-
-void JetAIUpdate::approachGazaGuardStrike(const Coord3D& pos)
-{
-	if (!m_gazaGuarding || m_gazaReturning)
-		return;
-	// Approach only to the near side of the orbit, then fire within the actual 600 range.
-	Coord3D approach = m_gazaGuardPosition;
-	const Real dx = pos.x - approach.x;
-	const Real dy = pos.y - approach.y;
-	const Real dist = sqrtf(dx*dx + dy*dy);
-	LocomotorTemplateMap::const_iterator normal = getJetAIUpdateModuleData()->m_locomotorTemplates.find(LOCOMOTORSET_NORMAL);
-	const LocomotorTemplateVector empty;
-	const LocomotorTemplateVector& flight = normal != getJetAIUpdateModuleData()->m_locomotorTemplates.end() ? normal->second : empty;
-	const Real orbit = flight.empty() ? 0.0f : fabsf(flight.front()->getCirclingRadius());
-	if (dist > 0.0f)
-	{
-		const Real step = __min(dist, orbit);
-		approach.x += dx * step / dist;
-		approach.y += dy * step / dist;
-	}
+	setFlag(HAS_PENDING_COMMAND, false);
+	// fly to the near side of the circle, then follow it (updateFixedOrbit, setLocomotorGoalNone)
 	AICommandParms move(AICMD_MOVE_TO_POSITION, CMD_FROM_AI);
-	move.m_pos = approach;
+	move.m_pos = getFixedOrbitGoal();
 	doJetCommand(&move);
 }
 
-void JetAIUpdate::rememberGazaReturnPosition(const AICommandParms* parms)
+// The radius of the circle round the spot: the locomotor's CirclingRadius (stock sign: positive clockwise, negative
+// anticlockwise; 0 = 100).
+Real JetAIUpdate::getFixedOrbitRadius() const
 {
-	if (parms->m_cmdSource == CMD_FROM_AI)
-		return;	// its own taxi/exit/ability moves never become the spot to come back to
-	switch (parms->m_cmd)
-	{
-		case AICMD_MOVE_TO_POSITION:
-		case AICMD_ATTACKMOVE_TO_POSITION:
-		case AICMD_ATTACK_POSITION:
-		case AICMD_GUARD_POSITION:
-			m_gazaReturnPosition = parms->m_pos;
-			m_gazaHasReturnPosition = true;
-			break;
-		case AICMD_ATTACK_OBJECT:
-		case AICMD_FORCE_ATTACK_OBJECT:
-		case AICMD_MOVE_TO_OBJECT:
-		case AICMD_GUARD_OBJECT:
-			if (parms->m_obj)
-			{
-				m_gazaReturnPosition = *parms->m_obj->getPosition();
-				m_gazaHasReturnPosition = true;
-			}
-			break;
-		case AICMD_IDLE:
-			// Ability aiIdle must not overwrite the saved destination during rearm.
-			if (!m_gazaReturning && parms->m_cmdSource != CMD_FROM_AI)
-			{
-				m_gazaReturnPosition = *getObject()->getPosition();
-				m_gazaHasReturnPosition = true;
-			}
-			break;
-		default:
-			break;
-	}
+	const JetAIUpdateModuleData* d = getJetAIUpdateModuleData();
+	LocomotorTemplateMap::const_iterator normal = d->m_locomotorTemplates.find(LOCOMOTORSET_NORMAL);
+	Real radius = 0.0f;
+	if (normal != d->m_locomotorTemplates.end() && !normal->second.empty())
+		radius = normal->second.front()->getCirclingRadius();
+	return radius != 0.0f ? radius : 100.0f;
 }
 
-class PartitionFilterGazaGuardTarget : public PartitionFilter
+// The point the orbiting jet flies for, the stock Spectre gunship's orbit insertion (SpectreGunshipUpdate, slope 0.7):
+// out from the spot through the jet to the circle, then 0.3/0.7 of the radius along it. Chased every frame it puts the
+// jet on a circle of exactly that radius centred on the spot, wherever it starts (far away, or at the spot itself).
+Coord3D JetAIUpdate::getFixedOrbitGoal() const
 {
-	Object* m_jet;
-	Coord3D m_center;
-	Bool m_includeStructures;
-public:
-	PartitionFilterGazaGuardTarget(Object* jet, const Coord3D& center, Bool includeStructures = false)
-		: m_jet(jet), m_center(center), m_includeStructures(includeStructures) { }
-#if defined(RTS_DEBUG)
-	virtual const char* debugGetName() override { return "PartitionFilterGazaGuardTarget"; }
-#endif
-	virtual Bool allow(Object* target) override
+	const Object* jet = getObject();
+	const Real circling = getFixedOrbitRadius();
+	const Real radius = fabsf(circling);
+	const Real lead = radius * (0.3f / 0.7f);
+	const Real turn = circling > 0.0f ? -1.0f : 1.0f;
+	Real ox = jet->getPosition()->x - m_orbitCenter.x;
+	Real oy = jet->getPosition()->y - m_orbitCenter.y;
+	Real len = sqrtf(ox * ox + oy * oy);
+	if (len < 1.0f)
 	{
-		if (!target || target->isEffectivelyDead() || target->isAirborneTarget() ||
-			target->isKindOf(KINDOF_AIRCRAFT) || target->isKindOf(KINDOF_PROJECTILE) ||
-			(target->isKindOf(KINDOF_STRUCTURE) && !m_includeStructures) || target->isContained() || target->isOffMap() ||
-			(!target->isKindOf(KINDOF_VEHICLE) && !target->isKindOf(KINDOF_INFANTRY) &&
-			 !(m_includeStructures && target->isKindOf(KINDOF_STRUCTURE))) ||
-			m_jet->getRelationship(target) != ENEMIES)
-			return false;
-		const Real dx = target->getPosition()->x - m_center.x;
-		const Real dy = target->getPosition()->y - m_center.y;
-		const Real range = m_jet->getVisionRange();
-		if (dx*dx + dy*dy > range*range)
-			return false;
-		const Player* player = m_jet->getControllingPlayer();
-		if (!player || target->getShroudedStatus(player->getPlayerIndex()) >= OBJECTSHROUD_FOGGED ||
-			(target->testStatus(OBJECT_STATUS_STEALTHED) && !target->testStatus(OBJECT_STATUS_DETECTED)))
-			return false;
-		CanAttackResult can = m_jet->getAbleToAttackSpecificObject(ATTACK_NEW_TARGET, target, CMD_FROM_AI);
-		return can == ATTACKRESULT_POSSIBLE || can == ATTACKRESULT_POSSIBLE_AFTER_MOVING;
+		// at the spot itself: straight ahead out to the circle
+		const Coord3D* dir = jet->getUnitDirectionVector2D();
+		ox = dir->x;
+		oy = dir->y;
+		len = sqrtf(ox * ox + oy * oy);
+		if (len < 0.001f)
+		{
+			ox = 1.0f;
+			oy = 0.0f;
+			len = 1.0f;
+		}
 	}
+	ox /= len;
+	oy /= len;
+	Coord3D goal = m_orbitCenter;
+	goal.x += ox * radius - oy * lead * turn;
+	goal.y += oy * radius + ox * lead * turn;
+	return goal;
+}
+
+// A target the orbiting jet may fire at with this weapon. Automatic targets: enemy ground vehicles and infantry (the
+// SECONDARY weapon, the Almas, only vehicles). An ordered target may also be a structure or a neutral object.
+static Bool isFixedOrbitTarget(const Object* jet, const Object* target, WeaponSlotType slot, Bool ordered)
+{
+	if (!target || target == jet || target->isEffectivelyDead() || target->isAirborneTarget() ||
+		target->isKindOf(KINDOF_AIRCRAFT) || target->isKindOf(KINDOF_PROJECTILE) || target->isContained() || target->isOffMap())
+		return false;
+	const Relationship r = jet->getRelationship(target);
+	if (ordered ? r == ALLIES : r != ENEMIES)
+		return false;
+	const Bool vehicle = target->isKindOf(KINDOF_VEHICLE);
+	const Bool infantry = target->isKindOf(KINDOF_INFANTRY);
+	const Bool structure = target->isKindOf(KINDOF_STRUCTURE);
+	if (ordered ? !(vehicle || infantry || structure) : (structure || !(vehicle || (infantry && slot == PRIMARY_WEAPON))))
+		return false;
+	const Player* player = jet->getControllingPlayer();
+	if (!player || target->getShroudedStatus(player->getPlayerIndex()) >= OBJECTSHROUD_FOGGED ||
+		(target->testStatus(OBJECT_STATUS_STEALTHED) && !target->testStatus(OBJECT_STATUS_DETECTED)))
+		return false;
+	const CanAttackResult can = jet->getAbleToAttackSpecificObject(ordered ? ATTACK_NEW_TARGET_FORCED : ATTACK_NEW_TARGET,
+		target, CMD_FROM_AI, slot);
+	return can == ATTACKRESULT_POSSIBLE || can == ATTACKRESULT_POSSIBLE_AFTER_MOVING;
+}
+
+class PartitionFilterFixedOrbitTarget : public PartitionFilter
+{
+	const Object* m_jet;
+	WeaponSlotType m_slot;
+public:
+	PartitionFilterFixedOrbitTarget(const Object* jet, WeaponSlotType slot) : m_jet(jet), m_slot(slot) { }
+#if defined(RTS_DEBUG)
+	virtual const char* debugGetName() override { return "PartitionFilterFixedOrbitTarget"; }
+#endif
+	virtual Bool allow(Object* target) override { return isFixedOrbitTarget(m_jet, target, m_slot, false); }
 };
 
-void JetAIUpdate::updateGazaGuard()
+void JetAIUpdate::updateFixedOrbit()
 {
-	if (!m_gazaGuarding || m_gazaReturning || getObject()->isDisabled() ||
-		getObject()->testStatus(OBJECT_STATUS_IS_USING_ABILITY))
-		return;
-	const SpecialAbilityUpdate* almas = getObject()->findSpecialAbilityUpdate(SPECIAL_IRAN_ALMAS_STRIKE);
-	if (almas && almas->isActive())
-		return; // includes approach, before IS_USING_ABILITY is set
-	const StateID state = getStateMachine()->getCurrentStateID();
-	if ((state >= JETAISTATETYPE_FIRST && state <= JETAISTATETYPE_LAST) || !getFlag(ALLOW_AIR_LOCO))
+	Object* jet = getObject();
+	if (jet->isEffectivelyDead())
 		return;
 	const UnsignedInt now = TheGameLogic->getFrame();
-	if (now < m_gazaNextGuardScan)
-		return;
-	m_gazaNextGuardScan = now + LOGICFRAMES_PER_SECOND / 2;
-	Object* jet = getObject();
-	PartitionFilterGazaGuardTarget valid(jet, m_gazaGuardPosition);
-	Object* victim = TheGameLogic->findObjectByID(m_gazaGuardTarget);
-	PartitionFilterGazaGuardTarget existing(jet, m_gazaGuardPosition, true);
-	if (m_gazaGuardTarget != INVALID_ID && !existing.allow(victim))
+
+	// placed on a map or created by a script instead of launched: circle where it is
+	if (!m_orbiting && getFlag(ALLOW_AIR_LOCO) && !friend_isTakeoffOrLandingInProgress())
+		startFixedOrbit(*jet->getPosition());
+
+	// a computer owner buys the jet's upgrade (the Gaza's Almas) when it can afford it
+	const JetAIUpdateModuleData* d = getJetAIUpdateModuleData();
+	if (m_orbiting && d->m_fixedOrbitComputerUpgrade.isNotEmpty() && now >= m_orbitNextUpgradeCheck)
 	{
-		m_gazaGuardTarget = INVALID_ID;
-		AICommandParms move(AICMD_MOVE_TO_POSITION, CMD_FROM_AI);
-		move.m_pos = m_gazaGuardPosition;
-		doJetCommand(&move);
-		return; // return to the guard spot before looking for another victim
+		m_orbitNextUpgradeCheck = now + 2 * LOGICFRAMES_PER_SECOND;
+		Player* owner = jet->getControllingPlayer();
+		const UpgradeTemplate* upgrade = TheUpgradeCenter->findUpgrade(d->m_fixedOrbitComputerUpgrade);
+		ProductionUpdateInterface* pu = jet->getProductionUpdateInterface();
+		if (owner && owner->getPlayerType() == PLAYER_COMPUTER && upgrade && pu && !jet->hasUpgrade(upgrade) &&
+			jet->affectedByUpgrade(upgrade) && TheUpgradeCenter->canAffordUpgrade(owner, upgrade, FALSE) &&
+			pu->canQueueUpgrade(upgrade) == CANMAKE_OK)
+			pu->queueUpgrade(upgrade);
 	}
-	if (!AIUpdateInterface::isIdle() || isOutOfSpecialReloadAmmo() || jet->testStatus(OBJECT_STATUS_IS_USING_ABILITY))
+
+	// idle (the usual state of an orbiting jet): chase the point ahead on its circle
+	if (m_orbiting && getFlag(ALLOW_AIR_LOCO) && !friend_isTakeoffOrLandingInProgress() && AIUpdateInterface::isIdle())
+		setLocomotorGoalPositionExplicit(getFixedOrbitGoal());
+
+	if (!m_orbiting || !getFlag(ALLOW_AIR_LOCO) || jet->isDisabled())
 		return;
-	if (!victim)
+
+	Object* ordered = m_orbitPriorityTarget != INVALID_ID ? TheGameLogic->findObjectByID(m_orbitPriorityTarget) : nullptr;
+	if (m_orbitPriorityTarget != INVALID_ID &&
+		!isFixedOrbitTarget(jet, ordered, PRIMARY_WEAPON, true) && !isFixedOrbitTarget(jet, ordered, SECONDARY_WEAPON, true))
 	{
-		PartitionFilter* filters[] = { &valid, nullptr };
-		victim = ThePartitionManager->getClosestObject(&m_gazaGuardPosition, jet->getVisionRange(), FROM_CENTER_2D, filters);
+		m_orbitPriorityTarget = INVALID_ID;
+		ordered = nullptr;
 	}
-	if (victim)
+
+	// how far the circling jet gets from its spot: the circle's radius (0.9 x, so an ordered target the circle only grazes
+	// does not hold the weapon forever)
+	const Real loop = 0.9f * fabsf(getFixedOrbitRadius());
+
+	for (Int i = PRIMARY_WEAPON; i <= SECONDARY_WEAPON; ++i)
 	{
-		m_gazaGuardTarget = victim->getID();
-		AICommandParms attack(AICMD_ATTACK_OBJECT, CMD_FROM_AI);
-		attack.m_obj = victim;
-		attack.m_intValue = NO_MAX_SHOTS_LIMIT;
-		doJetCommand(&attack);
+		const WeaponSlotType slot = (WeaponSlotType)i;
+		Weapon* weapon = jet->getWeaponInWeaponSlot(slot);
+		if (!weapon || weapon->getStatus() != READY_TO_FIRE)
+			continue;
+
+		Object* target = nullptr;
+		if (ordered && isFixedOrbitTarget(jet, ordered, slot, true))
+		{
+			if (weapon->isWithinAttackRange(jet, ordered))
+				target = ordered;
+			else
+			{
+				// the ordered target comes first: while the loop brings it within range, this weapon waits for it
+				const Real reach = weapon->getAttackRange(jet) + loop + ordered->getGeometryInfo().getBoundingCircleRadius();
+				const Real dx = ordered->getPosition()->x - m_orbitCenter.x;
+				const Real dy = ordered->getPosition()->y - m_orbitCenter.y;
+				if (dx * dx + dy * dy <= reach * reach)
+					continue;
+			}
+		}
+		if (!target)
+		{
+			Object* victim = m_orbitVictim[i] != INVALID_ID ? TheGameLogic->findObjectByID(m_orbitVictim[i]) : nullptr;
+			if (victim && isFixedOrbitTarget(jet, victim, slot, false) && weapon->isWithinAttackRange(jet, victim))
+				target = victim;
+			else if (now >= m_orbitNextScan[i])
+			{
+				m_orbitNextScan[i] = now + LOGICFRAMES_PER_SECOND / 2;
+				PartitionFilterFixedOrbitTarget filterTarget(jet, slot);
+				PartitionFilterSameMapStatus filterMapStatus(jet);
+				PartitionFilter* filters[] = { &filterTarget, &filterMapStatus, nullptr };
+				target = ThePartitionManager->getClosestObject(jet, weapon->getAttackRange(jet), FROM_BOUNDINGSPHERE_2D, filters);
+				if (target && !weapon->isWithinAttackRange(jet, target))
+					target = nullptr;
+			}
+			m_orbitVictim[i] = target ? target->getID() : (victim && !victim->isEffectivelyDead() ? m_orbitVictim[i] : INVALID_ID);
+		}
+		if (!target)
+			continue;
+		weapon->fireWeapon(jet, target);
+		jet->notifyFiringTrackerShotFired(weapon, target->getID());
 	}
 }
