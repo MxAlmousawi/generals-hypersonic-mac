@@ -187,6 +187,7 @@ TurretAIData::TurretAIData()
 {
 	m_turnRate = DEFAULT_TURN_RATE;
 	m_pitchRate = DEFAULT_PITCH_RATE;
+	m_lowerPitchRate = 0.0f;	// Hypersonic @feature D-302
 	m_naturalTurretAngle = 0.0f;
 	m_naturalTurretPitch = 0.0f;
 	for( Int slotIndex = 0; slotIndex < WEAPONSLOT_COUNT; ++slotIndex )
@@ -247,6 +248,7 @@ void TurretAIData::buildFieldParse(MultiIniFieldParse& p)
 	{
 		{ "TurretTurnRate",					INI::parseAngularVelocityReal,				nullptr, offsetof( TurretAIData, m_turnRate ) },
 		{ "TurretPitchRate",				INI::parseAngularVelocityReal,				nullptr, offsetof( TurretAIData, m_pitchRate ) },
+		{ "TurretLowerPitchRate",		INI::parseAngularVelocityReal,				nullptr, offsetof( TurretAIData, m_lowerPitchRate ) },	// Hypersonic @feature D-302
 		{ "NaturalTurretAngle",			INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_naturalTurretAngle ) },
 		{ "NaturalTurretPitch",			INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_naturalTurretPitch ) },
 		{ "FirePitch",							INI::parseAngleReal,									nullptr, offsetof( TurretAIData, m_firePitch ) },
@@ -439,8 +441,9 @@ Bool TurretAI::friend_turnTowardsPitch(Real desiredPitch, Real rateModifier)
 
 	// rotate turret back to zero angle
 	Real actualPitch = getTurretPitch();
-	Real pitchRate = getPitchRate() * rateModifier;
 	Real pitchDiff = normalizeAngle(desiredPitch - actualPitch);
+	// Hypersonic @feature D-302: an optional separate rate for pitching down (the TEL erector lowers faster than it rises)
+	Real pitchRate = ( pitchDiff < 0.0f && m_data->m_lowerPitchRate > 0.0f ? m_data->m_lowerPitchRate : getPitchRate() ) * rateModifier;
 
 	if (fabs(pitchDiff) < pitchRate)
 	{
