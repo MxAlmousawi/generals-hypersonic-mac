@@ -4,7 +4,7 @@
 # The mod comes from a draft release asset of this repository (a zip with Hypersonic.big, Install_Final.bmp and
 # mod_version.txt), uploaded by the main repository's `python tools/hypersonic.py mac`, which passes its id here.
 # Built without Generals Online (SAGE_USE_NGMP=OFF: the modded engine never talks to their servers) and without
-# GeneralsX's update checker; LAN and skirmish stay.
+# GeneralsX's update checker; LAN and skirmish stay. Pushes to hypersonic-mac run both jobs.
 name: Build Hypersonic
 
 on:
