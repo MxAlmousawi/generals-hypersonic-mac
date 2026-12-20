@@ -703,7 +703,7 @@ private:
 	LeadInterceptProfile m_leadProfile;								///< SAM lead interception (D-038); not valid for other weapons
 	Int m_clusterCount;																///< cluster warhead (D-048): bomblets its detonation spreads (0: a normal blast)
 	Real m_clusterRadius;															///< ... evenly over this radius around the detonation point
-	UnsignedInt m_clusterDelay;												///< ... landing within this many frames after it
+	SimulationFrameValue<UnsignedInt> m_clusterDelay;												///< ... landing within this many frames after it
 	AsciiString m_clusterWeaponName;									///< ... each dealing this weapon's damage and ProjectileDetonationFX
 	const WeaponTemplate* m_clusterWeapon;						///< post-loaded m_clusterWeaponName
 	Bool m_ignoresCountermeasures;									///< (D-055) its missiles are never diverted by countermeasure flares
@@ -712,15 +712,15 @@ private:
 	Real m_fxScale;																	///< (D-148) fixed size factor of its FireFX and detonation FX (1 = as authored)
 	AsciiString m_clusterCenterWeaponName;						///< (D-158) split warhead: the first (centre) warhead uses this weapon, on the aim point
 	const WeaponTemplate* m_clusterCenterWeapon;			///< post-loaded m_clusterCenterWeaponName
-	UnsignedInt m_clusterReleaseInterval;					///< (D-162) frames between one-by-one releases (0: burst at once)
+	SimulationFrameValue<UnsignedInt> m_clusterReleaseInterval;					///< (D-162) frames between one-by-one releases (0: burst at once)
 	Real m_clusterReleaseCarrierSpeed;						///< (D-162) fraction of its top speed the carrier slows to past the apex (1 = none)
 	Real m_clusterReleaseFinalSpeed;							///< (D-215) fraction of its top speed (may be > 1) the carrier reaches within 1 s after its last release (0 = none)
-	UnsignedInt m_clusterReleaseStart;						///< (D-162) > 0: the first release this many frames after the carrier starts its arc (after climb and pitch-over); 0: past the apex, ClusterReleaseLead before landing
-	UnsignedInt m_clusterReleaseLead;							///< (D-162) frames from the last release to the carrier's own impact
+	SimulationFrameValue<UnsignedInt> m_clusterReleaseStart;						///< (D-162) > 0: the first release this many frames after the carrier starts its arc (after climb and pitch-over); 0: past the apex, ClusterReleaseLead before landing
+	SimulationFrameValue<UnsignedInt> m_clusterReleaseLead;							///< (D-162) frames from the last release to the carrier's own impact
 	Bool m_clusterReleaseCarrierVanishes;					///< (D-245) after the last release the carrier is removed (no centre blast, no damage)
 	const FXList* m_clusterReleaseVanishFX;				///< (D-245) FX at the carrier when it vanishes (nullptr: none)
-	UnsignedInt m_clusterReleaseDropTime;					///< (D-261) > 0: frames each released warhead falls, leaving level (0: timed to the carrier's landing, D-162)
-	Real m_clusterReleaseConeSpeed;								///< (D-267) > 0 (with DropTime): all warheads leave in one frame and fly a cone at about this mean speed (dist/frame)
+	SimulationFrameValue<UnsignedInt> m_clusterReleaseDropTime;					///< (D-261) > 0: frames each released warhead falls, leaving level (0: timed to the carrier's landing, D-162)
+	SimulationRateValue<Real> m_clusterReleaseConeSpeed;								///< (D-267) > 0 (with DropTime): all warheads leave in one frame and fly a cone at about this mean speed (dist/frame)
 	Real m_clusterReleaseConeInherit;							///< (D-267) how much of the carrier's velocity their start keeps
 	Bool m_clusterReleaseAlongPath;							///< Hypersonic @feature (D-291) early releases leave along the carrier's own path
 	Real m_clusterReleaseLandingGap;						///< (D-291) time between two landings / between two releases

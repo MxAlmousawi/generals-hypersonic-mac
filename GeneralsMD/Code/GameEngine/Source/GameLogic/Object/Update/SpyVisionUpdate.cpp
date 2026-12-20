@@ -283,7 +283,7 @@ UpdateSleepTime SpyVisionUpdate::updateReveal()
 		return UPDATE_SLEEP( checkFrames );
 	if( now < m_deactivateFrame )
 		return UPDATE_SLEEP( m_deactivateFrame - now );
-	const UnsignedInt interval = max( (UnsignedInt)1, data->m_selfPoweredInterval );
+	const UnsignedInt interval = max( (UnsignedInt)1, (UnsignedInt)data->m_selfPoweredInterval );
 	if( !isPlayersRevealer() )
 	{
 		// another of the player's objects does it: wait a full interval as if this one had revealed, so if that one is

@@ -218,8 +218,7 @@ class TurretAIData : public MemoryPoolObject
 public:
 	SimulationRateValue<Real>						m_turnRate;
 	SimulationRateValue<Real>						m_pitchRate;
-	Real						m_pitchRate;
-	Real						m_lowerPitchRate;				///< Hypersonic @feature D-302: if nonzero, the rate used while the pitch goes down (TEL erector)
+	SimulationRateValue<Real>						m_lowerPitchRate;				///< Hypersonic @feature D-302: if nonzero, the rate used while the pitch goes down (TEL erector)
 	Real						m_naturalTurretAngle;
 	Real						m_naturalTurretPitch;
 	Real						m_turretFireAngleSweep[WEAPONSLOT_COUNT];	///< if nonzero, sweep within +/- this angle range while firing

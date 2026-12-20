@@ -64,6 +64,7 @@
 #pragma once
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "Common/SimulationValue.h"	// GeneralsX (D-310): INI durations/rates hold both logic rates
 #include "GameLogic/Module/DieModule.h"
 #include "GameLogic/Module/MunitionMagazineUpdate.h"
 #include "GameLogic/Module/UpdateModule.h"
@@ -152,21 +153,21 @@ public:
 	std::vector<AsciiString>		m_cookOffWeaponNames;	///< Hypersonic @feature D-142: optional third token (empty: none)
 	Real												m_cookOffChance;			///< Hypersonic @feature D-142: chance a lost missile detonates (0..1)
 	AsciiString									m_targetRevealName;		///< Hypersonic @feature D-143: vision object at the aim point (empty: none)
-	UnsignedInt									m_targetRevealLingerFrames;	///< Hypersonic @feature D-143: it stays this long after the missile
+	SimulationFrameValue<UnsignedInt>									m_targetRevealLingerFrames;	///< Hypersonic @feature D-143: it stays this long after the missile
 	Int													m_siteCount;					///< launch sites (TEL bays, silo gates)
 	AsciiString									m_exitBone;						///< bone prefix, numbered 01..: TEL door / silo gate
 	AsciiString									m_padBone;						///< bone prefix of the TEL pads; empty for silo gates
-	UnsignedInt									m_exitFrames;					///< door to pad / gate opening
-	UnsignedInt									m_prepareFrames;			///< erect + fuel/align
-	UnsignedInt									m_launchFrames;				///< ignition + launch; the missile fires at the end
-	UnsignedInt									m_launchHoldMinFrames;	///< Hypersonic @feature D-084: random hold on the pad before ignition, min
-	UnsignedInt									m_launchHoldMaxFrames;	///< Hypersonic @feature D-084: ... and max (0/0: no hold)
-	UnsignedInt									m_postLaunchFrames;		///< Hypersonic @feature D-084: hold on the pad after the missile fires
-	UnsignedInt									m_returnFrames;				///< pad to door / gate closing
-	UnsignedInt									m_loadFrames;					///< reload one site from the magazine
-	UnsignedInt									m_regenerateFrames;		///< a lost TEL / gate is replaced after this
-	UnsignedInt									m_launchGapFrames;		///< facility-wide minimum time between launches
-	UnsignedInt m_playerSalvoGapFrames;	///< D-251: human lift-off gap; 0 keeps legacy behavior
+	SimulationFrameValue<UnsignedInt>									m_exitFrames;					///< door to pad / gate opening
+	SimulationFrameValue<UnsignedInt>									m_prepareFrames;			///< erect + fuel/align
+	SimulationFrameValue<UnsignedInt>									m_launchFrames;				///< ignition + launch; the missile fires at the end
+	SimulationFrameValue<UnsignedInt>									m_launchHoldMinFrames;	///< Hypersonic @feature D-084: random hold on the pad before ignition, min
+	SimulationFrameValue<UnsignedInt>									m_launchHoldMaxFrames;	///< Hypersonic @feature D-084: ... and max (0/0: no hold)
+	SimulationFrameValue<UnsignedInt>									m_postLaunchFrames;		///< Hypersonic @feature D-084: hold on the pad after the missile fires
+	SimulationFrameValue<UnsignedInt>									m_returnFrames;				///< pad to door / gate closing
+	SimulationFrameValue<UnsignedInt>									m_loadFrames;					///< reload one site from the magazine
+	SimulationFrameValue<UnsignedInt>									m_regenerateFrames;		///< a lost TEL / gate is replaced after this
+	SimulationFrameValue<UnsignedInt>									m_launchGapFrames;		///< facility-wide minimum time between launches
+	SimulationFrameValue<UnsignedInt> m_playerSalvoGapFrames;	///< D-251: human lift-off gap; 0 keeps legacy behavior
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
 	AsciiString									m_siteCoverSubObject;	///< Hypersonic @feature D-199: facility sub-object prefix (01..) hidden while a silo's gate object is out
 	LaunchDoorSettings					m_doors;							///< Hypersonic @feature D-296 / D-297: one entrance per site

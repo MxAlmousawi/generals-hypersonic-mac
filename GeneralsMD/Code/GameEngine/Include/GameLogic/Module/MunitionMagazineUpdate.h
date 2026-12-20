@@ -49,6 +49,7 @@
 #pragma once
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "Common/SimulationValue.h"	// GeneralsX (D-310): INI durations/rates hold both logic rates
 #include "GameLogic/Module/DieModule.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "WWMath/matrix3d.h"
@@ -131,8 +132,8 @@ public:
 	std::vector<LauncherGroup>	m_launcherGroups;			///< Launchers, in launcher number order
 	AsciiString									m_launcherBone;				///< pivot bone prefix, numbered 01..
 	AsciiString									m_seatBone;						///< seat bone prefix, numbered 01..
-	Real												m_launcherTurnRate;		///< radians per frame (degrees per second in INI)
-	UnsignedInt									m_loadFrames;					///< default time to load one launcher (LoadTime, msec in INI)
+	SimulationRateValue<Real>												m_launcherTurnRate;		///< radians per frame (degrees per second in INI)
+	SimulationFrameValue<UnsignedInt>									m_loadFrames;					///< default time to load one launcher (LoadTime, msec in INI)
 	Int													m_simultaneousLoads;	///< launchers loading at once
 	Int													m_computerRestockReserve;	///< computer players buy while money >= cost + this (-1: never)
 	Coord3D											m_directLaunchPoint;	///< Hypersonic @feature (D-300) where a munition without launchers appears

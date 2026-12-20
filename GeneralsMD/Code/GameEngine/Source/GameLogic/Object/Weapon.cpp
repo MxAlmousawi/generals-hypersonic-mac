@@ -631,8 +631,8 @@ void WeaponTemplate::computeLeadInterceptProfile()
 	{
 		// MissileAIUpdate caps both speed and acceleration at the weapon speed and launches at it.
 		launchSpeed = m_weaponSpeed;
-		maxSpeed = min(maxSpeed, m_weaponSpeed);
-		accel = min(accel, m_weaponSpeed);
+		maxSpeed = min(maxSpeed, (Real)m_weaponSpeed);
+		accel = min(accel, (Real)m_weaponSpeed);
 	}
 	if (maxSpeed <= 0.0f)
 		return;

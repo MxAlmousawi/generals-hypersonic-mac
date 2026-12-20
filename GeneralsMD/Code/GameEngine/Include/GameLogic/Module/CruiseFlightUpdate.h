@@ -65,6 +65,7 @@
 #pragma once
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "Common/SimulationValue.h"	// GeneralsX (D-310): INI durations/rates hold both logic rates
 #include "Common/AudioEventRTS.h"
 #include "GameLogic/Module/UpdateModule.h"
 
@@ -84,28 +85,28 @@ public:
 
 	static void buildFieldParse(MultiIniFieldParse& p);
 
-	Real										m_speed;						///< dist per frame (dist/sec in INI)
-	Real										m_upgradedSpeed;		///< with SpeedUpgrade (0: same as Speed)
+	SimulationRateValue<Real>										m_speed;						///< dist per frame (dist/sec in INI)
+	SimulationRateValue<Real>										m_upgradedSpeed;		///< with SpeedUpgrade (0: same as Speed)
 	AsciiString							m_speedUpgradeName;	///< player upgrade that switches to UpgradedSpeed
 	Real										m_cruiseClearance;	///< cruise height above the highest terrain ahead
 	Real										m_cruiseLookAhead;	///< how far ahead on the route the terrain sets the cruise height
 	Real										m_descentAngle;			///< radians; steepest glide down to a lower cruise height
 	Real										m_climbAngle;				///< radians; the least climb angle
 	Real										m_diveAngle;				///< radians below the horizon where the dive starts
-	Real										m_pitchRate;				///< radians per frame (deg/sec in INI)
-	Real										m_turnRate;					///< radians per frame (deg/sec in INI)
-	Real m_steeringLimit;				///< Hypersonic @feature (D-288) the drone never turns faster than this, up, down or sideways, even if it misses (0 = no limit)
-	UnsignedInt							m_diveEaseFrames;	///< Hypersonic @feature smooth dive (D-090): pitch rate ramp in the dive (0: off)
+	SimulationRateValue<Real>										m_pitchRate;				///< radians per frame (deg/sec in INI)
+	SimulationRateValue<Real>										m_turnRate;					///< radians per frame (deg/sec in INI)
+	SimulationRateValue<Real> m_steeringLimit;				///< Hypersonic @feature (D-288) the drone never turns faster than this, up, down or sideways, even if it misses (0 = no limit)
+	SimulationFrameValue<UnsignedInt>							m_diveEaseFrames;	///< Hypersonic @feature smooth dive (D-090): pitch rate ramp in the dive (0: off)
 	Real										m_diveCurveAngle;	///< Hypersonic @feature (D-152) radians at the impact point of the curved dive (0: off)
 	Real										m_diveSpeedFactor;	///< Hypersonic @feature (D-152) dive speed / cruise speed (1: off)
-	UnsignedInt							m_turnEaseFrames;	///< Hypersonic @feature (D-152) turn rate ramp (0: off)
+	SimulationFrameValue<UnsignedInt>							m_turnEaseFrames;	///< Hypersonic @feature (D-152) turn rate ramp (0: off)
 	Real										m_maxBankAngle;		///< Hypersonic @feature (D-152) radians of roll at the full turn rate (0: off)
-	UnsignedInt							m_salvoGapFrames;	///< Hypersonic @feature (D-152) least gap between salvo departures (0: off)
+	SimulationFrameValue<UnsignedInt>							m_salvoGapFrames;	///< Hypersonic @feature (D-152) least gap between salvo departures (0: off)
 	Real										m_salvoRadius;		///< Hypersonic @feature (D-152) targets this close together form one salvo
 	Real										m_salvoSpacing;		///< Hypersonic @feature (D-152) wanted distance between the impact points of a salvo
-	UnsignedInt							m_prepareFrames;		///< on the launcher before it leaves (booster ignition)
+	SimulationFrameValue<UnsignedInt>							m_prepareFrames;		///< on the launcher before it leaves (booster ignition)
 	const WeaponTemplate*		m_warhead;					///< scatter rules at launch, detonation at the impact point
-	UnsignedInt							m_boostFrames;			///< booster burn after leaving the launcher (0: no booster)
+	SimulationFrameValue<UnsignedInt>							m_boostFrames;			///< booster burn after leaving the launcher (0: no booster)
 	const FXList*						m_boostFX;					///< at booster ignition (launch sound, backblast)
 	const ObjectCreationList*	m_boosterOCL;			///< at burn-out: the spent booster drops away
 	AudioEventRTS						m_engineSound;			///< loops while the drone is in the air

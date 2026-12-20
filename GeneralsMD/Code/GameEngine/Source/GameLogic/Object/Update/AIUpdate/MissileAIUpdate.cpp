@@ -1148,7 +1148,7 @@ void MissileAIUpdate::startBallisticArc(const Coord3D *target)
 	m_arcApexZ = max(max(m_arcStart.z, m_arcEnd.z), base + height);
 	m_arcSegment = BALLISTIC_ARC;
 	m_arcProgress = 0.0f;
-	m_arcSpeed = max(0.0f, d->m_initialVel);
+	m_arcSpeed = max(0.0f, (Real)d->m_initialVel);
 	m_climbHeight = 0.0f;
 	m_pitchRadius = 0.0f;
 	m_pitchLength = 0.0f;
@@ -1307,7 +1307,7 @@ void MissileAIUpdate::updateBallisticDive()
 
 	if (diving && d->m_ballisticDiveFX != nullptr)
 	{
-		const UnsignedInt interval = max((UnsignedInt)1, d->m_ballisticDiveFXInterval);
+		const UnsignedInt interval = max((UnsignedInt)1, (UnsignedInt)d->m_ballisticDiveFXInterval);
 		if (TheGameLogic->getFrame() % interval == 0)
 			FXList::doFXObj(d->m_ballisticDiveFX, obj);
 	}

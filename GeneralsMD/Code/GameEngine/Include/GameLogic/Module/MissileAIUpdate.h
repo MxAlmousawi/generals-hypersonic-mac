@@ -73,16 +73,16 @@ public:
 	Real						m_ballisticApexMax;
 	// Hypersonic @feature vertical launch (Generals Hypersonic D-051): an arc missile fired from a standing launcher first
 	// climbs straight up for this long, then pitches over into its arc for about the second time. 0 = the arc starts at once.
-	UnsignedInt			m_ballisticClimbFrames;
-	UnsignedInt			m_ballisticPitchFrames;
+	SimulationFrameValue<UnsignedInt>			m_ballisticClimbFrames;
+	SimulationFrameValue<UnsignedInt>			m_ballisticPitchFrames;
 	// Hypersonic @feature realistic flight (Generals Hypersonic D-060): the apex moves this fraction later along the arc
 	// (the climb is flatter, the terminal dive steeper); below BallisticLiftOffSpeed the motor's acceleration is scaled by
 	// speed / that speed (slow lift-off from the launcher); while diving (past the apex) the missile has the FREEFALL model
 	// condition and plays BallisticDiveFX every BallisticDiveFXInterval. All 0 / none = D-042/D-051 behaviour.
 	Real						m_ballisticApexShift;
-	Real						m_ballisticLiftOffSpeed;
+	SimulationRateValue<Real>						m_ballisticLiftOffSpeed;
 	const FXList*		m_ballisticDiveFX;
-	UnsignedInt			m_ballisticDiveFXInterval;
+	SimulationFrameValue<UnsignedInt>			m_ballisticDiveFXInterval;
 	// Hypersonic @feature booster drop (Generals Hypersonic D-182): created once at the missile when its dive starts
 	// (FREEFALL), e.g. the spent booster falling away from the warhead. None = nothing.
 	const ObjectCreationList*	m_ballisticDiveOCL;
