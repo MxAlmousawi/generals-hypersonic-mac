@@ -423,6 +423,7 @@ public:
 	Real getAttackRange(const WeaponBonus& bonus) const;
 	Real getUnmodifiedAttackRange() const;
 	Real getMinimumAttackRange() const;
+	Real getMinimumAttackRangeAsWritten() const { return m_minimumAttackRange; }	///< Hypersonic @feature (D-312) the INI value, for messages
 	Int getDelayBetweenShots(const WeaponBonus& bonus) const;
 	Int getClipReloadTime(const WeaponBonus& bonus) const;
 	Real getPrimaryDamage(const WeaponBonus& bonus) const;

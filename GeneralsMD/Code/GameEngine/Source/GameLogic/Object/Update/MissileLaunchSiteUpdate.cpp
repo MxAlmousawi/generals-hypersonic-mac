@@ -702,6 +702,36 @@ Bool MissileLaunchSiteUpdate::canLaunchAt( const ThingTemplate *munition, const 
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-312): the launch weapon's minimum range when every loaded, unblocked site of this munition
+// refuses pos and at least one of them only because pos is inside that minimum range (measured as isSiteInRange
+// does). 0 when a site may fire, when none is loaded or every one is blocked (refused for another reason). Read-only.
+//-------------------------------------------------------------------------------------------------
+Real MissileLaunchSiteUpdate::getMinimumRangeRefusal( const ThingTemplate *munition, const Coord3D *pos ) const
+{
+	Int index = findMunitionIndex( munition );
+	const WeaponTemplate *weapon = index >= 0 ? getLaunchWeapon( index ) : nullptr;
+	if( weapon == nullptr || pos == nullptr || weapon->getMinimumAttackRange() <= 0.0f || canLaunchAt( munition, pos ) )
+		return 0.0f;
+
+	const Real MARGIN = 1.0f;	// as isSiteInRange
+	for( Int s = 0; s < (Int)m_sites.size(); ++s )
+	{
+		const Site &site = m_sites[s];
+		if( site.m_state != SITE_LOADED || site.m_munition == nullptr || !munition->isEquivalentTo( site.m_munition )
+			|| m_doors.isBlocked( s ) )
+			continue;
+		Coord3D padPos;
+		getSitePositions( s, nullptr, &padPos, nullptr );
+		Real dx = pos->x - padPos.x;
+		Real dy = pos->y - padPos.y;
+		Real dist = sqrtf( dx * dx + dy * dy ) - m_launchers[index]->getTemplateGeometryInfo().getBoundingSphereRadius();
+		if( dist < weapon->getMinimumAttackRange() + MARGIN )
+			return weapon->getMinimumAttackRangeAsWritten();	// the INI number the tooltip shows (200), not the undersized test
+	}
+	return 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
 // Start a sortie: of the loaded sites that may fire at the target, the one farthest from it goes (its pad lies
 // on the sheltered side of the facility). The launcher object appears at the site's exit.
 //-------------------------------------------------------------------------------------------------
