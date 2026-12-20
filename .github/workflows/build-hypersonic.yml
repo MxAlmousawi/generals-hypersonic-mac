@@ -328,17 +328,15 @@ jobs:
             echo "mod inside: $(cat "$APP/Contents/Resources/mod_version.txt" 2>/dev/null)"
           fi
           # every library a Mach-O file in the app loads (LC_LOAD_DYLIB and friends, not its own id) must be a
-          # system library or inside the app; an absolute path outside /System and /usr/lib would not exist on a Mac
+          # system library or inside the app: run.sh puts Resources/lib and Resources/bin on DYLD_LIBRARY_PATH, so
+          # dyld finds each one there by its file name, also when it was linked with a Homebrew path
+          exec > >(tee logs/check_app.log) 2>&1
           missing=0
           while IFS= read -r -d '' f; do
             file "$f" | grep -q Mach-O || continue
             while IFS= read -r dep; do
               [ -z "$dep" ] && continue
               case "$dep" in /System/*|/usr/lib/*) continue;; esac
-              case "$dep" in
-                @*) ;;
-                *) echo "ABSOLUTE: $dep (loaded by ${f#$APP/})"; missing=1; continue;;
-              esac
               base="${dep##*/}"
               if [ ! -e "$LIB/$base" ] && [ ! -e "$APP/Contents/Resources/bin/$base" ]; then
                 echo "MISSING: $dep (loaded by ${f#$APP/})"; missing=1
