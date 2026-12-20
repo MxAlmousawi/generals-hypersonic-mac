@@ -83,6 +83,9 @@ public:
 	// Hypersonic @feature Launch facilities (chunk 2b, D-040): the launch power works through these, so each
 	// launcher kind (drone launchers here, TEL bays and silo gates in MissileLaunchSiteUpdate) launches its own way.
 	virtual Bool canLaunchAt( const ThingTemplate *munition, const Coord3D *pos ) const = 0;	///< a ready launcher may fire at pos
+	/// Hypersonic @feature (D-312) the launch weapon's minimum range when no ready launcher may fire at pos because it
+	/// is too close to them; 0 otherwise (pos allowed, nothing ready, or refused for another reason).
+	virtual Real getMinimumRangeRefusal( const ThingTemplate * /*munition*/, const Coord3D * /*pos*/ ) const { return 0.0f; }
 	virtual Bool launchMunition( const ThingTemplate *munition, Object *target, const Coord3D *pos ) = 0;	///< TRUE when launched
 	virtual UnsignedInt getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const = 0;	///< launcher-side gap end (0: none), and its length
 

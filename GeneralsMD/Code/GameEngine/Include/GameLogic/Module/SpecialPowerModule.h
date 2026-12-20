@@ -80,6 +80,10 @@ public:
 	// minimum range); ActionManager shows the invalid cursor. Read-only, the client asks.
 	virtual Bool isValidTargetLocation( const Coord3D *loc ) const { return TRUE; }
 
+	// Hypersonic @feature (D-312): the minimum range that refuses this location (a target too close to the source),
+	// or 0 when the location is not refused for that reason. Read-only: the client asks it to explain a refused click.
+	virtual Real getMinimumRangeRefusal( const Coord3D *loc ) const { return 0.0f; }
+
 	// Hypersonic @feature Iran AI strike targeting (D-110): the munition this source launches, or nullptr.
 	virtual const ThingTemplate *getMunitionTemplate() const { return nullptr; }
 };
@@ -130,6 +134,7 @@ public:
 
 	virtual const SpecialPowerTemplate* getSpecialPowerTemplate() const override;
 	virtual Bool isValidTargetLocation( const Coord3D *loc ) const override;	///< Hypersonic @feature (D-163) MinimumRange
+	virtual Real getMinimumRangeRefusal( const Coord3D *loc ) const override;	///< Hypersonic @feature (D-312)
 	virtual ScienceType getRequiredScience() const override;
 
 	virtual void onSpecialPowerCreation() override;	// called by a create module to start our countdown

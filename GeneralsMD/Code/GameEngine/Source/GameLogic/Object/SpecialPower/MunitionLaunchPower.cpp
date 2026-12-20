@@ -155,6 +155,17 @@ Bool MunitionLaunchPower::isValidTargetLocation( const Coord3D *loc ) const
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-312): the missile's minimum range when every ready launcher refuses loc for being too close
+// (the client explains the refused click with it); 0 otherwise.
+Real MunitionLaunchPower::getMinimumRangeRefusal( const Coord3D *loc ) const
+{
+	const MunitionMagazineInterface *magazine = getMagazine();
+	if( magazine == nullptr || loc == nullptr || getShortcutReadyCount() <= 0 )
+		return 0.0f;
+	return magazine->getMinimumRangeRefusal( m_munition, loc );
+}
+
+//-------------------------------------------------------------------------------------------------
 UnsignedInt MunitionLaunchPower::getReadyFrame() const
 {
 	UnsignedInt now = TheGameLogic->getFrame();

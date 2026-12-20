@@ -207,6 +207,7 @@ public:
 	virtual Int getLoadedCount( const ThingTemplate *munition, Bool readyOnly ) const override;
 	virtual Bool getNextLoad( const ThingTemplate *munition, UnsignedInt *finishFrame, Real *fractionDone ) const override;
 	virtual Bool canLaunchAt( const ThingTemplate *munition, const Coord3D *pos ) const override;
+	virtual Real getMinimumRangeRefusal( const ThingTemplate *munition, const Coord3D *pos ) const override;	///< Hypersonic @feature (D-312)
 	virtual Bool launchMunition( const ThingTemplate *munition, Object *target, const Coord3D *pos ) override;
 	virtual UnsignedInt getLaunchGapReadyFrame( UnsignedInt *gapFrames ) const override;
 	virtual const WeaponTemplate *getMunitionWeapon( const ThingTemplate *munition ) const override;	///< Hypersonic @feature D-110

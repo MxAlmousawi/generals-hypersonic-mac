@@ -272,6 +272,17 @@ Bool SpecialPowerModule::isValidTargetLocation( const Coord3D *loc ) const
 }
 
 //-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (D-312): the power's MinimumRange when loc is refused for being inside it, else 0.
+//-------------------------------------------------------------------------------------------------
+Real SpecialPowerModule::getMinimumRangeRefusal( const Coord3D *loc ) const
+{
+	const SpecialPowerTemplate *power = getSpecialPowerTemplate();
+	if( loc == nullptr || power == nullptr || isValidTargetLocation( loc ) )
+		return 0.0f;
+	return power->getMinimumRange();
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 AsciiString SpecialPowerModule::getPowerName() const
 {

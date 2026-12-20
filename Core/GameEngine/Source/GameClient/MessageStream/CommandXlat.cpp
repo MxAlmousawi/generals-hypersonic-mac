@@ -1682,6 +1682,81 @@ GameMessage::Type CommandTranslator::handleWaypointModeCommand( const Coord3D *p
 	return msgType;
 }
 
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (Generals Hypersonic D-312): the local player clicked a strike target that the power refuses
+// for being inside its minimum range (missile launch powers: the launch weapon's MinimumAttackRange from the
+// launchers, D-040; powers with MinimumRange: the Khorramshahr's 1250 from its silo, D-163). The invalid cursor
+// already showed it; this explains the click like the stock "can't build there" messages: a line on screen plus
+// the stock no-can-do beep. Client only (reads the logic, changes nothing), only for clicks of the local player.
+//-------------------------------------------------------------------------------------------------
+static void showMinimumRangeRefusal( const CommandButton *command, const Coord3D *pos )
+{
+	if( command == nullptr || pos == nullptr || !BitIsSet( command->getOptions(), NEED_TARGET_POS ) )
+		return;
+	const SpecialPowerTemplate *spTemplate = command->getSpecialPowerTemplate();
+	Player *player = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+	if( spTemplate == nullptr || player == nullptr )
+		return;
+	// a black-shroud spot is refused for that too (ActionManager): say nothing rather than half the reason
+	if( ThePartitionManager->getShroudStatusForPlayer( player->getPlayerIndex(), pos ) == CELLSHROUD_SHROUDED )
+		return;
+
+	// the sources the click was checked against (handleGuiCommand): the shortcut's most ready one, or the selection
+	std::vector<Object *> sources;
+	if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+	{
+		Object *unit = player->findMostReadyShortcutSpecialPowerOfType( spTemplate->getSpecialPowerType() );
+		if( unit )
+			sources.push_back( unit );
+	}
+	else if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
+	{
+		const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+		for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+		{
+			Object *unit = (*it) ? (*it)->getObject() : nullptr;
+			if( unit )
+				sources.push_back( unit );
+		}
+	}
+
+	for( std::vector<Object *>::const_iterator it = sources.begin(); it != sources.end(); ++it )
+	{
+		const Object *source = *it;
+		if( source->getControllingPlayer() != player )
+			continue;
+		const SpecialPowerModuleInterface *mod = source->getSpecialPowerModule( spTemplate );
+		if( mod == nullptr || mod->getPercentReady() < 1.0f )
+			continue;	// refused for not being ready, not for the range
+		const Real minRange = mod->getMinimumRangeRefusal( pos );
+		if( minRange <= 0.0f )
+			continue;
+
+		// the strike's name: the munition (Fateh-110, ...), else the power's countdown label ("GUI:<power>",
+		// Khorramshahr-4 Strike), else the source building
+		UnicodeString name;
+		const ThingTemplate *munition = mod->getMunitionTemplate();
+		if( munition != nullptr )
+			name = munition->getDisplayName();
+		if( name.isEmpty() )
+		{
+			AsciiString label;
+			label.format( "GUI:%s", spTemplate->getName().str() );
+			Bool exists = FALSE;
+			UnicodeString powerName = TheGameText->fetch( label, &exists );
+			if( exists )
+				name = powerName;
+		}
+		if( name.isEmpty() )
+			name = source->getTemplate()->getDisplayName();
+
+		TheInGameUI->message( AsciiString( "GUI:HypersonicMinimumRange" ), name.str(), REAL_TO_INT( minRange ) );
+		static AudioEventRTS noCanDoSound( "NoCanDoSound" );	// as PlaceEventTranslator's "can't build there"
+		TheAudio->addAudioEvent( &noCanDoSound );
+		return;
+	}
+}
+
 GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *command, Drawable *draw, Object *obj, const Coord3D *pos, CommandEvaluateType type )
 {
 	GameMessage::Type msgType = GameMessage::MSG_INVALID;
@@ -1783,6 +1858,11 @@ GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *comm
 	}
 	else	// not currently valid
 	{
+		// Hypersonic @feature (D-312): say why a strike click inside the minimum range did nothing
+		if( type == DO_COMMAND
+			&& ( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER || command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT ) )
+			showMinimumRangeRefusal( command, pos );
+
 		msgType = GameMessage::MSG_INVALID_GUICOMMAND_HINT;
 		GameMessage *hintMessage = TheMessageStream->appendMessage( msgType );
 		hintMessage->appendObjectIDArgument( objectID );
