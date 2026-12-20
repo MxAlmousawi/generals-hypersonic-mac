@@ -366,6 +366,10 @@ jobs:
           if grep -E "dyld|Library not loaded|image not found|Symbol not found" logs/nodata_start.log; then
             echo "dynamic loading failed"; exit 1
           fi
+          # the engine opened the bundled mod archive (it mounts mods before reading GameData)
+          if [ -n "${HYPERSONIC_MOD_DIR:-}" ]; then
+            grep -F "[BIG] Mounted mod archive: $APP/Contents/Resources/bin/Hypersonic.big" logs/nodata_start.log
+          fi
 
       - name: Upload logs
         if: always()

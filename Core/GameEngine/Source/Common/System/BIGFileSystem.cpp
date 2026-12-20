@@ -1041,10 +1041,15 @@ void BIGFileSystem::loadMods()
 			m_archiveFileMap[TheGlobalData->m_modBIG] = archiveFile;
 			m_modArchives.push_back(archiveFile);	// Hypersonic @feature (D-134)
 			DEBUG_LOG(("BIGFileSystem::loadMods - %s inserted into the archive file map.", TheGlobalData->m_modBIG.str()));
+			// Hypersonic @feature (D-310) a line in the player's log (and the CI start check) that the mod is loaded
+			fprintf(stderr, "[BIG] Mounted mod archive: %s\n", TheGlobalData->m_modBIG.str());
+			fflush(stderr);
 		}
 		else
 		{
 			DEBUG_LOG(("BIGFileSystem::loadMods - could not openArchiveFile(%s)", TheGlobalData->m_modBIG.str()));
+			fprintf(stderr, "[BIG] Could not open the mod archive: %s\n", TheGlobalData->m_modBIG.str());	// Hypersonic (D-310)
+			fflush(stderr);
 		}
 	}
 
