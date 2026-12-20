@@ -327,17 +327,23 @@ jobs:
             cmp "$APP/Contents/Resources/bin/Hypersonic.big" "$HYPERSONIC_MOD_DIR/Hypersonic.big"
             echo "mod inside: $(cat "$APP/Contents/Resources/mod_version.txt" 2>/dev/null)"
           fi
-          # every non-system library a Mach-O file in the app needs must be inside the app
+          # every library a Mach-O file in the app loads (LC_LOAD_DYLIB and friends, not its own id) must be a
+          # system library or inside the app; an absolute path outside /System and /usr/lib would not exist on a Mac
           missing=0
           while IFS= read -r -d '' f; do
             file "$f" | grep -q Mach-O || continue
             while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
               case "$dep" in /System/*|/usr/lib/*) continue;; esac
-              base="$(basename "$dep")"
+              case "$dep" in
+                @*) ;;
+                *) echo "ABSOLUTE: $dep (loaded by ${f#$APP/})"; missing=1; continue;;
+              esac
+              base="${dep##*/}"
               if [ ! -e "$LIB/$base" ] && [ ! -e "$APP/Contents/Resources/bin/$base" ]; then
-                echo "MISSING: $base (needed by ${f#$APP/})"; missing=1
+                echo "MISSING: $dep (loaded by ${f#$APP/})"; missing=1
               fi
-            done < <(otool -L "$f" | awk 'NR>1 {print $1}')
+            done < <(otool -l "$f" | awk '/cmd LC_(LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD)_DYLIB/ {getline; getline; sub(/^ *name /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}')
           done < <(find "$APP" -type f -print0)
           [ "$missing" = "0" ]
           # start without game data: dyld must load everything; the game then stops for the missing data
