@@ -204,9 +204,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/vcpkg-bincache
-          key: vcpkg-bincache-${{ runner.os }}-arm64-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          key: vcpkg-bincache-macos15-arm64-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
           restore-keys: |
-            vcpkg-bincache-${{ runner.os }}-arm64-
+            vcpkg-bincache-macos15-arm64-
 
       - name: Configure vcpkg cache directory
         run: |
@@ -269,9 +269,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ccache
-          key: ccache-macos-zh-${{ github.sha }}
+          key: ccache-macos15-zh-${{ github.sha }}
           restore-keys: |
-            ccache-macos-zh-
+            ccache-macos15-zh-
 
       - name: Configure
         env:
