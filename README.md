@@ -16,7 +16,7 @@ GeneralsX's; thank you to them. Mod website: https://mxalmousawi.github.io/gener
 
 - **Experimental.** Skirmish and campaign. Small behaviour differences from the Windows version are possible;
   balance is decided on Windows.
-- **No multiplayer with Windows or Android players** (different engine builds). Built without Generals Online.
+- **No multiplayer with Windows or Android players** (different engine builds). No Generals Online (no server is set).
 - Intel Macs are not supported.
 
 ## What you need

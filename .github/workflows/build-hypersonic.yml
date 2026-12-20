@@ -3,8 +3,11 @@
 #   macos: Apple Silicon build, "Generals Hypersonic.app" with the mod inside, ad-hoc signed, checked, zipped
 # The mod comes from a draft release asset of this repository (a zip with Hypersonic.big, Install_Final.bmp and
 # mod_version.txt), uploaded by the main repository's `python tools/hypersonic.py mac`, which passes its id here.
-# Built without Generals Online (SAGE_USE_NGMP=OFF: the modded engine never talks to their servers) and without
-# GeneralsX's update checker; LAN and skirmish stay. Pushes to hypersonic-mac run both jobs.
+# Generals Online: GeneralsX only builds and tests with its online code compiled in, so it stays in, but without
+# their server address (no NGMP_* secrets here): the online menu points at localhost and never reaches their servers.
+# GeneralsX's update checker is off. Pushes to hypersonic-mac run both jobs.
+# macOS runner pinned to macos-15: Homebrew libraries bundled into the app are built for the runner's macOS, and the
+# app has to start on macOS 15 (a macOS 26 runner gives libraries that need macOS 26).
 name: Build Hypersonic
 
 on:
@@ -117,7 +120,7 @@ jobs:
           mkdir -p logs vcpkg-bincache
           export VCPKG_DEFAULT_BINARY_CACHE="$GITHUB_WORKSPACE/vcpkg-bincache"
           export VCPKG_BINARY_SOURCES="clear;files,$GITHUB_WORKSPACE/vcpkg-bincache,readwrite"
-          cmake --preset "${PRESET}" -DSAGE_USE_NGMP=OFF -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_linux.log
+          cmake --preset "${PRESET}" -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_linux.log
 
       - name: Save vcpkg binary cache
         if: steps.vcpkg_cache_linux.outputs.cache-hit != 'true'
@@ -154,7 +157,7 @@ jobs:
   macos:
     name: macOS app (Apple Silicon)
     if: github.event_name == 'push' || inputs.macos
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 150
     permissions:
       contents: write   # read the draft release asset that carries the mod
@@ -280,7 +283,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p logs
-          cmake --preset "${PRESET}" -DSAGE_USE_NGMP=OFF -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_macos.log
+          cmake --preset "${PRESET}" -DSAGE_UPDATE_CHECK=OFF 2>&1 | tee logs/configure_macos.log
 
       - name: Save vcpkg binary cache
         if: steps.vcpkg_cache.outputs.cache-hit != 'true'
