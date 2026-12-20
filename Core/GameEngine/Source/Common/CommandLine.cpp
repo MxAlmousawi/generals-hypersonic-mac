@@ -1587,6 +1587,8 @@ void CommandLine::parseCommandLineForStartup()
 #endif
 }
 
+static void findDefaultMod(); // Hypersonic @bugfix (D-145)
+
 void CommandLine::parseCommandLineForModInit()
 {
 	createGlobalData();
@@ -1598,9 +1600,11 @@ void CommandLine::parseCommandLineForModInit()
 
 	parseCommandLine(paramsForModInit, ARRAY_SIZE(paramsForModInit),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);
-}
 
-static void findDefaultMod(); // Hypersonic @bugfix (D-145)
+	// Hypersonic @bugfix (D-310) GeneralsX mounts the mod right after this pass (loadMods), so the D-134 default
+	// mod next to the exe has to be found here, not only in the engine-init pass
+	findDefaultMod();
+}
 
 void CommandLine::parseCommandLineForEngineInit()
 {
