@@ -6491,14 +6491,14 @@ Bool Object::hasCountermeasures() const
 }
 
 //-------------------------------------------------------------------------------------------------
-void Object::reportMissileForCountermeasures( Object *missile )
+void Object::reportMissileForCountermeasures( Object *missile, Real evasionRateOverride )
 {
 	for( BehaviorModule** i = getBehaviorModules(); *i; ++i )
 	{
 		CountermeasuresBehaviorInterface* cbi = (*i)->getCountermeasuresBehaviorInterface();
 		if( cbi )
 		{
-			cbi->reportMissileForCountermeasures( missile );
+			cbi->reportMissileForCountermeasures( missile, evasionRateOverride );
 		}
 	}
 }

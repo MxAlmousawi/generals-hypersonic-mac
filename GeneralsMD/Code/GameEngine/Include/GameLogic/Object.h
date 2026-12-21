@@ -394,7 +394,7 @@ public:
 	void removeUpgrade( const UpgradeTemplate *upgradeT );	///< remove upgrade from this object
 
 	Bool hasCountermeasures() const;
-	void reportMissileForCountermeasures( Object *missile );
+	void reportMissileForCountermeasures( Object *missile, Real evasionRateOverride = -1.0f );	///< (D-316) override < 0: the module's EvasionRate
 	ObjectID calculateCountermeasureToDivertTo( const Object& victim );
 
 	void calcNaturalRallyPoint(Coord2D *pt); ///< calc the "natural" starting rally point
