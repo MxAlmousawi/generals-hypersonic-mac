@@ -83,7 +83,7 @@
 void HideListBox(GameWindow * window);
 
 // comboBoxListOpened / comboBoxListJustOpened ================================
-// Hypersonic @bugfix (D-329) a trackpad double tap is two complete clicks ~0.13 s apart: the first opened the list and
+// Hypersonic @bugfix (D-329) on a tester's Mac one press arrived as two clicks: the first opened the list and
 // the second closed it again at once. The second click of such a pair now leaves the list open.
 //=============================================================================
 static const UnsignedInt COMBO_BOX_DOUBLE_TAP_MSEC = 400;

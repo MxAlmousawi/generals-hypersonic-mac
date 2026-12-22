@@ -348,7 +348,7 @@ static Bool isWindowOpen( NameKeyType id )
 	return win != nullptr && !win->winIsHidden();
 }
 
-// Hypersonic @bugfix (D-329) a trackpad double tap is two complete clicks ~0.13 s apart: the second one closed the panel
+// Hypersonic @bugfix (D-329) on a tester's Mac one press arrived as two clicks: the second one closed the panel
 // that the first one opened. TRUE for the second click of such a pair on the same button while its panel is open.
 static Bool isSecondTap( Int controlID, Bool panelOpen )
 {

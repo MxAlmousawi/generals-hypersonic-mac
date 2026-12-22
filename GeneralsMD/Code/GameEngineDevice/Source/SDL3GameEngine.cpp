@@ -527,6 +527,21 @@ void SDL3GameEngine::setIsActive(Bool isActive)
 	m_IsActive = isActive;
 }
 
+// Hypersonic @feature (D-329) is the game the active program? Without the keyboard focus macOS sends no keys (Esc) and
+// draws its own arrow in place of the game's cursors. The lines go to last_start.txt.
+static void logFocusState(SDL_Window *window, const char *what, Bool engineActive)
+{
+	static Int s_logged = 0;
+	if (s_logged >= 200) {
+		return;
+	}
+	++s_logged;
+	fprintf(stderr, "[FOCUS] %llu ms %s: keyboard %d mouse %d flags 0x%llx active %d game cursor %d modifiers 0x%x\n",
+		(unsigned long long)SDL_GetTicks(), what, SDL_GetKeyboardFocus() == window, SDL_GetMouseFocus() == window,
+		(unsigned long long)SDL_GetWindowFlags(window), (int)engineActive, SDL_GetCursor() != SDL_GetDefaultCursor(),
+		(unsigned)SDL_GetModState());
+}
+
 /**
  * Poll and process SDL3 events
  * Handles keyboard, mouse, window, and quit events
@@ -538,6 +553,12 @@ void SDL3GameEngine::pollSDL3Events(void)
 	}
 
 	updateTextInputState();
+
+	static Uint64 s_nextFocusLog = 15000;
+	if (SDL_GetTicks() >= s_nextFocusLog) {
+		s_nextFocusLog *= 2;
+		logFocusState(m_SDLWindow, "check", m_IsActive);
+	}
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event)) {
@@ -556,6 +577,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 				m_IsActive = true;
+				logFocusState(m_SDLWindow, "focus gained", m_IsActive);
 				// Hypersonic @bugfix (D-329) as WinMain does: no key stays held over a switch to another program (Cmd+Tab).
 				if (TheKeyboard) {
 					TheKeyboard->resetKeys();
@@ -571,6 +593,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
+				logFocusState(m_SDLWindow, "focus lost", m_IsActive);
 				if (TheKeyboard) {
 					TheKeyboard->resetKeys();
 				}
@@ -619,6 +642,18 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
+#ifdef __APPLE__
+				// Hypersonic @bugfix (D-329) a click in our window while it does not have the keyboard: macOS never made the
+				// game the active program. The click is the player's wish, so ask for it again.
+				if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && SDL_GetKeyboardFocus() != m_SDLWindow) {
+					static Uint64 s_nextRaise = 0;
+					if (SDL_GetTicks() >= s_nextRaise) {
+						s_nextRaise = SDL_GetTicks() + 1000;
+						logFocusState(m_SDLWindow, "click without the keyboard", m_IsActive);
+						SDL_RaiseWindow(m_SDLWindow);
+					}
+				}
+#endif
 				// Fighter19 pattern: direct addSDLEvent() call with raw SDL_Event
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheMouse) {
@@ -639,6 +674,10 @@ void SDL3GameEngine::pollSDL3Events(void)
 		}
 
 		updateTextInputState();
+	}
+
+	if (SDL3Mouse *mouse = dynamic_cast<SDL3Mouse*>(TheMouse)) {
+		mouse->flushHeldLeftUp(false);
 	}
 }
 

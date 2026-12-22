@@ -144,6 +144,8 @@ SDL3Mouse::SDL3Mouse(SDL_Window* window)
 	  m_MiddleButtonDownTime(0),
 	  m_LastFrameNumber(0),  // GeneralsX @bugfix felipebraz 18/02/2026 Initialize frame tracking
 	  m_directionFrame(0),    // GeneralsX @bugfix BenderAI 22/02/2026 Initialize cursor direction frame
+	  m_hasHeldLeftUp(false),
+	  m_lastLeftDownNs(0),
 	  m_lastSetCursor(INVALID_MOUSE_CURSOR),
 	  m_lastSetDirectionFrame(-1)
 {
@@ -400,6 +402,7 @@ void SDL3Mouse::reset(void)
 	memset(m_eventBuffer, 0, sizeof(m_eventBuffer));
 	m_nextFreeIndex = 0;
 	m_nextGetIndex = 0;
+	m_hasHeldLeftUp = false;
 }
 
 /**
@@ -417,6 +420,7 @@ void SDL3Mouse::update(void)
  */
 void SDL3Mouse::initCursorResources(void)
 {
+	Int loaded = 0, failed = 0;
 	for (Int cursor=FIRST_CURSOR; cursor<NUM_MOUSE_CURSORS; cursor++)
 	{
 		for (Int direction=0; direction<m_cursorInfo[cursor].numDirections; direction++)
@@ -430,10 +434,17 @@ void SDL3Mouse::initCursorResources(void)
 					sprintf(resourcePath,"Data/Cursors/%s.ani",m_cursorInfo[cursor].textureName.str());
 
 				cursorResources[cursor][direction]=loadCursorFromFile(resourcePath);
+				// Hypersonic @feature (D-329) the log names the first cursor that does not load
+				if (cursorResources[cursor][direction] && cursorResources[cursor][direction]->m_cursor)
+					++loaded;
+				else if (failed++ == 0)
+					fprintf(stderr, "[CURSOR] WARNING: %s did not load (%s)\n", resourcePath, SDL_GetError());
 				DEBUG_ASSERTCRASH(cursorResources[cursor][direction], ("MissingCursor %s\n",resourcePath));
 			}
 		}
 	}
+
+	fprintf(stderr, "[CURSOR] %d cursors loaded, %d failed\n", loaded, failed);
 
 	// GeneralsX @bugfix felipebraz 16/10/2026 Log cursor initialization status to console
 	if (cursorResources[NORMAL][0] && cursorResources[NORMAL][0]->m_cursor)
@@ -579,6 +590,7 @@ void SDL3Mouse::loseFocus()
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Block cursor capture while unfocused, as Win32Mouse does; without this a pointer
 	// entering the background window re-captured the cursor and edge-scrolled the camera.
 	Mouse::loseFocus();
+	flushHeldLeftUp(true);
 	m_LostFocus = true;           // GeneralsX @bugfix felipebraz 18/02/2026 Set focus flag
 	releaseCapture();
 }
@@ -913,11 +925,64 @@ void SDL3Mouse::scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, i
  *
  * GeneralsX @refactor felipebraz 16/02/2026 Fighter19 event model
  */
+// Hypersonic @bugfix (D-329) on a tester's MacBook the first press on a button acted like two clicks: a list opened at the
+// press and closed at the release. That needs down, up, down ... up, with the first pair within a few milliseconds. The
+// release of a very short press waits a moment; a new press right behind it is the same press going on, so both are
+// dropped. No finger clicks twice that fast; the times are the system's own, so a slow frame cannot join two clicks.
+static const Uint64 BOUNCE_SHORT_PRESS_NS = 40 * SDL_NS_PER_MS;
+static const Uint64 BOUNCE_GAP_NS = 50 * SDL_NS_PER_MS;
+
 void SDL3Mouse::addSDLEvent(SDL_Event *event)
 {
 	if (!event) {
 		return;
 	}
+
+	if (event->type != SDL_EVENT_MOUSE_BUTTON_DOWN && event->type != SDL_EVENT_MOUSE_BUTTON_UP) {
+		pushEvent(event);
+		return;
+	}
+
+	// Hypersonic @feature (D-329) the first clicks go to last_start.txt, to see what a trackpad really sends
+	static Int s_loggedClicks = 0;
+	if (s_loggedClicks < 300) {
+		++s_loggedClicks;
+		fprintf(stderr, "[INPUT] %llu ms mouse %u %s button %d clicks %d system buttons 0x%x\n", (unsigned long long)(event->button.timestamp / SDL_NS_PER_MS),
+			(unsigned)event->button.which, event->button.down ? "down" : "up", (int)event->button.button, (int)event->button.clicks,
+			(unsigned)SDL_GetGlobalMouseState(nullptr, nullptr));
+	}
+
+	if (event->button.button == SDL_BUTTON_LEFT) {
+		const Uint64 now = event->button.timestamp;
+		if (event->button.down) {
+			if (m_hasHeldLeftUp) {
+				m_hasHeldLeftUp = false;
+				if (now <= m_heldLeftUp.button.timestamp + BOUNCE_GAP_NS) {
+					fprintf(stderr, "[INPUT] %llu ms second press ignored\n", (unsigned long long)(now / SDL_NS_PER_MS));
+					return;
+				}
+				pushEvent(&m_heldLeftUp);
+			}
+			m_lastLeftDownNs = now;
+		} else if (!m_hasHeldLeftUp && now < m_lastLeftDownNs + BOUNCE_SHORT_PRESS_NS) {
+			m_heldLeftUp = *event;
+			m_hasHeldLeftUp = true;
+			return;
+		}
+	}
+	pushEvent(event);
+}
+
+void SDL3Mouse::flushHeldLeftUp(Bool force)
+{
+	if (m_hasHeldLeftUp && (force || SDL_GetTicksNS() > m_heldLeftUp.button.timestamp + BOUNCE_GAP_NS)) {
+		m_hasHeldLeftUp = false;
+		pushEvent(&m_heldLeftUp);
+	}
+}
+
+void SDL3Mouse::pushEvent(const SDL_Event *event)
+{
 
 	// Filter only mouse-related events
 	if (event->type != SDL_EVENT_MOUSE_MOTION &&
@@ -933,14 +998,6 @@ void SDL3Mouse::addSDLEvent(SDL_Event *event)
 		// GeneralsX @bugfix BenderAI 18/02/2026 Temporarily disable debug logging (Phase 1.8)
 		// fprintf(stderr, "WARNING: SDL3Mouse::addSDLEvent() buffer full (dropped event)\n");
 		return;
-	}
-
-	// Hypersonic @feature (D-329) the first clicks go to last_start.txt, to see what a trackpad really sends
-	static Int s_loggedClicks = 0;
-	if (event->type != SDL_EVENT_MOUSE_MOTION && event->type != SDL_EVENT_MOUSE_WHEEL && s_loggedClicks < 300) {
-		++s_loggedClicks;
-		fprintf(stderr, "[INPUT] %llu ms mouse %u %s button %d clicks %d\n", (unsigned long long)(event->button.timestamp / 1000000),
-			(unsigned)event->button.which, event->button.down ? "down" : "up", (int)event->button.button, (int)event->button.clicks);
 	}
 
 	// Copy entire event to buffer

@@ -1070,6 +1070,13 @@ void W3DDisplay::init()
 			SDL_ShowWindow(TheSDL3Window);
 		}
 		gx::SDL3SplashScreen::dismiss();
+#ifdef __APPLE__
+		// Hypersonic @bugfix (D-329) SDL does not make the game the active program on macOS 14 and later; only the
+		// fullscreen path did. Not active = no keys and no game cursors.
+		if (TheSDL3Window) {
+			SDL_RaiseWindow(TheSDL3Window);
+		}
+#endif
 		#endif
 
 		WW3D::Set_Prelit_Mode( WW3D::PRELIT_MODE_LIGHTMAP_MULTI_PASS );

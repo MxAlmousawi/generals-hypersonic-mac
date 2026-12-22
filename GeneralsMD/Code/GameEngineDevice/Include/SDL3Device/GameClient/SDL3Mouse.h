@@ -67,6 +67,8 @@ public:
 	// Fighter19 pattern: addSDLEvent() accepts raw SDL_Event directly
 	// GeneralsX @refactor felipebraz 16/02/2026 Switch to fighter19 event model
 	void addSDLEvent(SDL_Event *event);
+	// Hypersonic @bugfix (D-329) deliver a held-back left release when its wait is over (see addSDLEvent)
+	void flushHeldLeftUp(Bool force);
 	
 	// Legacy methods (kept for compatibility, will be removed after validation)
 	void addSDL3MouseMotionEvent(const SDL_MouseMotionEvent& event);
@@ -79,6 +81,11 @@ protected:
 	virtual UnsignedByte getMouseEvent(MouseIO *result, Bool flush);
 
 private:
+	void pushEvent(const SDL_Event *event);
+	SDL_Event m_heldLeftUp;
+	Bool m_hasHeldLeftUp;
+	Uint64 m_lastLeftDownNs;
+
 	// Event translation from SDL_Event (raw format)
 	// GeneralsX @refactor felipebraz 16/02/2026 Unified translation method
 	void translateEvent(UnsignedInt eventIndex, MouseIO *result);

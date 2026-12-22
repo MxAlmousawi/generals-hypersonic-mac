@@ -359,6 +359,7 @@ jobs:
           mkdir -p "$GO/Zero Hour" "$GO/Generals"; touch "$GO/Zero Hour/INIZH.big" "$GO/Generals/INI.big"
           SAGE_PATCH_DISABLED=1 HOME=/tmp/findhome perl -e 'alarm 60; exec @ARGV' "$APP/Contents/MacOS/run.sh" -win -headless > logs/find_start.log 2>&1 || true
           head -20 logs/find_start.log
+          /usr/bin/lsappinfo info "$(/usr/bin/lsappinfo front)" | head -6 || true   # the start script logs this
           grep -F "Hypersonic: Zero Hour folder: $GO/Zero Hour" logs/find_start.log
           grep -F "Hypersonic: Generals folder: $GO/Generals" logs/find_start.log
           # start without game data: dyld must load everything; the game then stops for the missing data. The binary is
