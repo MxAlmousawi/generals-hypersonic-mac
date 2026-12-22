@@ -1,0 +1,65 @@
+# Hypersonic (D-330): how macOS treats the app's start (folder permission, active program), with a stand-in for the game.
+# Compares the old start (main program = shell script) with launcher.c. A minute or two; push to the branch launch-probe.
+name: Mac launch probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [launch-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/build/macos
+      - name: Build both apps
+        run: |
+          set -euxo pipefail
+          mkdir -p logs; cd scripts/build/macos
+          clang -fobjc-arc -framework Cocoa -o /tmp/probe probe/probe.m
+          D="$HOME/Documents/My old games"; mkdir -p "$D/ZH" "$D/GEN"; touch "$D/ZH/INIZH.big" "$D/GEN/INI.big"
+          make_app() { # <name> <id>
+            A="/Applications/$1.app/Contents"; mkdir -p "$A/MacOS" "$A/Resources/bin" "$A/Resources/lib"
+            sed -n "/^<?xml/,/^<\/plist>/p" bundle-macos-zh.sh | sed -e "s#io.github.mxalmousawi.generalshypersonic#$2#" -e "s#<string>Generals Hypersonic</string>#<string>$1</string>#" > "$A/Info.plist"
+            cp /tmp/probe "$A/Resources/bin/GeneralsHypersonic"; cp start.sh find-game-files.sh "$A/Resources/"
+            codesign --force --sign - "$A/Resources/bin/GeneralsHypersonic"
+          }
+          make_app "Hyp New" test.hyp.new
+          clang -Os -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=15.0 -o "$A/MacOS/Hyp New" launcher.c
+          ln -s "Hyp New" "$A/MacOS/run.sh"
+          codesign --force --sign - "/Applications/Hyp New.app"; codesign --verify --deep --strict --verbose=2 "/Applications/Hyp New.app"
+          make_app "Hyp Old" test.hyp.old
+          cat > "$A/MacOS/Hyp Old" <<'S'
+          #!/bin/bash
+          R="$(cd "$(dirname "$0")/../Resources" && pwd)"; . "$R/find-game-files.sh"; export HYPERSONIC_NO_DIALOG=1
+          { ls "$HOME/Documents"; hyp_find_game_files; } > /tmp/old_start.txt 2>&1
+          exec "$R/bin/GeneralsHypersonic" >> /tmp/old_start.txt 2>&1
+          S
+          chmod +x "$A/MacOS/Hyp Old"; codesign --force --sign - "/Applications/Hyp Old.app"
+          # the zip must keep the app valid (the link run.sh too)
+          (cd /Applications && zip -qyr /tmp/new.zip "Hyp New.app"); mkdir /tmp/z; ditto -x -k /tmp/new.zip /tmp/z; codesign --verify --deep --strict "/tmp/z/Hyp New.app"; ls -l "/tmp/z/Hyp New.app/Contents/MacOS"
+      - name: Start them like a player
+        run: |
+          set -x
+          csrutil status || true
+          tccutil reset All test.hyp.old || true; tccutil reset All test.hyp.new || true
+          T="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          sqlite3 "$T" "select service,client,client_type,auth_value from access where service like '%Folder%' or client like '%bash%'" || true
+          L="$HOME/Library/Application Support/Generals Hypersonic"
+          for app in "Hyp Old" "Hyp New"; do
+            rm -rf "$L"; START="$(date '+%Y-%m-%d %H:%M:%S')"
+            open "/Applications/$app.app"; sleep 9; screencapture -x "logs/$app.png" || true
+            sleep 9; ps -axo pid,ppid,command | grep "Hyp \|osascript" | grep -v grep
+            log show --start "$START" --style compact --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null | grep -i "hyp\|bash" | cut -c1-600 | head -60 > "logs/$app tcc.txt"
+            cp /tmp/old_start.txt logs/ 2>/dev/null; cp "$L/last_start.txt" "logs/$app last_start.txt" 2>/dev/null
+            pkill -f "$app.app" ; pkill osascript
+            echo "=== $app"; cat logs/old_start.txt 2>/dev/null; cat "logs/$app last_start.txt" 2>/dev/null; head -40 "logs/$app tcc.txt"
+          done
+          sqlite3 "$T" "select service,client,client_type,auth_value from access where service like '%Folder%' or client like '%bash%'" || true
+          echo "=== from Terminal"; "/Applications/Hyp New.app/Contents/MacOS/run.sh" -win; echo "exit $?"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: probe-logs, path: logs/, retention-days: 3}
