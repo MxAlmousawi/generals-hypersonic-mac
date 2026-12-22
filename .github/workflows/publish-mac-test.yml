@@ -1,0 +1,47 @@
+# Hypersonic: publishes the app zip of a finished "Build Hypersonic" run as a public pre-release, without a download to a PC.
+name: Publish Mac test
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: "Artifact id of macos-arm64-GeneralsHypersonic.zip"
+        required: true
+      commit:
+        description: "Full commit the app was built from"
+        required: true
+      tag:
+        description: "Release tag, e.g. mac-test2"
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ARTIFACT_ID: ${{ inputs.artifact_id }}
+      COMMIT: ${{ inputs.commit }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Get and check the app
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" -q .workflow_run.head_sha)" = "$COMMIT"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > "GeneralsHypersonic-$TAG.zip"
+          unzip -tq "GeneralsHypersonic-$TAG.zip"
+          unzip -q "GeneralsHypersonic-$TAG.zip" -d app
+          C="app/Generals Hypersonic.app/Contents"
+          ls app; cat "$C/Resources/mod_version.txt"
+          test -x "$C/MacOS/run.sh"
+          grep -F 'exec "${BIN_DIR}/GeneralsHypersonic"' "$C/MacOS/run.sh"
+          grep -c "second press ignored" "$C/Resources/bin/GeneralsHypersonic"
+          test -s "$C/Resources/bin/Hypersonic.big"
+          sha256sum "GeneralsHypersonic-$TAG.zip"
+      - name: Publish
+        run: |
+          gh release create "$TAG" "GeneralsHypersonic-$TAG.zip" --prerelease --latest=false --target "$COMMIT" \
+            --title "Generals Hypersonic for Mac: $TAG (early test)" \
+            --notes "Early test version for Macs with an Apple chip (M1 or newer), macOS 15 or newer. Needs your own Command & Conquer Generals and Zero Hour. Read HOW TO INSTALL in the zip. The source code of this version is the tag below (GPL v3)."
