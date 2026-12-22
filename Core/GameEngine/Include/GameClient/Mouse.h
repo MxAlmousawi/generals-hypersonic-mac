@@ -298,6 +298,7 @@ public:
 
 	void setCursorTooltip( UnicodeString tooltip, Int tooltipDelay = -1, const RGBColor *color = nullptr, Real width = 1.0f );		///< set tooltip string at cursor
 	void setMouseText( UnicodeString text, const RGBAColorInt *color, const RGBAColorInt *dropColor );					///< set the cursor text, *NOT* the tooltip text
+	void setHypersonicCursorWarning( const UnicodeString& text );	///< Hypersonic @feature (D-320) short warning box at the cursor, set by every hint; empty = none
 	virtual void setMouseLimits();					///< update the limit extents the mouse can move in
 	MouseCursor getMouseCursor() { return m_currentCursor; }	///< get the current mouse cursor image type
 	virtual void setRedrawMode(RedrawMode mode)	{m_currentRedrawMode=mode;} ///<set cursor drawing method.
@@ -428,6 +429,10 @@ protected:
 	RGBAColorInt m_tooltipBackColor;
 
 	Int m_eventsThisFrame;
+
+	Bool drawHypersonicCursorWarning();							///< Hypersonic @feature (D-320) TRUE when it drew the warning box
+	DisplayString *m_hypersonicWarningDisplayString;	///< Hypersonic @feature (D-320) the warning text (tooltip font)
+	UnsignedInt m_hypersonicWarningTime;						///< Hypersonic @feature (D-320) timeGetTime of the last hint that set it, 0 = none
 
 	CursorCaptureMode m_cursorCaptureMode;
 	CursorCaptureBlockReasonInt m_captureBlockReasonBits;

@@ -254,7 +254,8 @@ public:
 		m_formationSpacing(25.0f),
 		m_errorRadius(0.0f),
 		m_delayDeliveryFramesMax(0),
-		m_convergenceFactor( 0.0f )
+		m_convergenceFactor( 0.0f ),
+		m_formationStartBack( 0.0f )
 	{
 		//Note: m_data is constructed with default values.
 		m_payload.clear();
@@ -370,6 +371,24 @@ public:
 			}
 		}
 
+		// Hypersonic @feature (Generals Hypersonic D-317): FormationStartBack moves the start of every member of this
+		// nugget that far back along the flight line (away from the target), keeping its lane, its heading and its
+		// move-to and aim points, so a second DeliverPayload of the same OCL (Shahed Swarm 3's two Arash) flies in
+		// behind the first one's formation instead of beside its lead. Default 0: stock.
+		Coord3D startBackOffset;
+		startBackOffset.zero();
+		if( m_formationStartBack > 0.0f )
+		{
+			Real sx = primary->x - secondary->x;
+			Real sy = primary->y - secondary->y;
+			Real slen = sqrtf( sx * sx + sy * sy );
+			if( slen > 0.0f )
+			{
+				startBackOffset.x = sx / slen * m_formationStartBack;
+				startBackOffset.y = sy / slen * m_formationStartBack;
+			}
+		}
+
 		Object *firstTransport = nullptr;
 		for( UnsignedInt formationIndex = 0; formationIndex < m_formationSize; formationIndex++ )
 		{
@@ -406,6 +425,9 @@ public:
 			startPos.add( offset );
 			//Also give our moveToPos the same offset to maintain perfect formation.
 			moveToPos.add( offset );
+			// Hypersonic @feature (D-317): only the start goes back (see above); the move-to point stays inside the
+			// delivery distance so the member never arrives there before it releases
+			startPos.add( startBackOffset );
 
 			Coord3D targetPos = *secondary;
 
@@ -619,6 +641,7 @@ public:
 			{ "WeaponErrorRadius",				INI::parseReal,									nullptr, offsetof( DeliverPayloadNugget, m_errorRadius ) },
 			{ "DelayDeliveryMax",					INI::parseDurationUnsignedInt,	nullptr, offsetof( DeliverPayloadNugget, m_delayDeliveryFramesMax ) },
 			{ "PatternScatterWeapon",			INI::parseAsciiString,				nullptr, offsetof( DeliverPayloadNugget, m_patternScatterWeaponName ) },	// Hypersonic @feature (D-152)
+			{ "FormationStartBack",				INI::parseReal,									nullptr, offsetof( DeliverPayloadNugget, m_formationStartBack ) },	// Hypersonic @feature (D-317)
 
 			//Payload information (it's all created now and stored inside)
 			{ "Payload",									parsePayload,									nullptr, 0 },
@@ -657,6 +680,7 @@ private:
 	Real									m_formationSpacing;
 	Real									m_convergenceFactor;
 	Real									m_errorRadius;
+	Real									m_formationStartBack;	///< Hypersonic @feature (D-317) members start this far further back
 	UnsignedInt						m_delayDeliveryFramesMax;
 	UnsignedInt						m_formationSize;
 	Bool									m_startAtPreferredHeight;

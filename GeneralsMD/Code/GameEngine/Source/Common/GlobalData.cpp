@@ -60,6 +60,8 @@
 #include "GameClient/Color.h"
 #include "GameClient/Display.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/ClientInstance.h"	// Hypersonic @feature (D-318)
+#include "GameNetwork/networkutil.h"	// Hypersonic @feature (D-318)
 
 #include "GameNetwork/FirewallHelper.h"
 
@@ -1214,6 +1216,13 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_drawScrollAnchor = optionPref.getDrawScrollAnchor();
 	TheWritableGlobalData->m_moveScrollAnchor = optionPref.getMoveScrollAnchor();
 	TheWritableGlobalData->m_defaultIP = optionPref.getLANIPAddress();
+	// Hypersonic @feature (D-318): a -hypersonicMultiInstance copy always uses its own local IP 127.0.0.n (n = instance),
+	// whatever its options say, so several copies on one PC find each other in the LAN lobby with no setup
+	if( rts::ClientInstance::isMultiInstance() )
+	{
+		const UnsignedInt id = rts::ClientInstance::getInstanceId();
+		TheWritableGlobalData->m_defaultIP = AssembleIp( 127, (UnsignedByte)(id >> 16), (UnsignedByte)(id >> 8), (UnsignedByte)id );
+	}
 	TheWritableGlobalData->m_firewallBehavior = optionPref.getFirewallBehavior();
 	TheWritableGlobalData->m_firewallPortAllocationDelta = optionPref.getFirewallPortAllocationDelta();
 	TheWritableGlobalData->m_firewallPortOverride = optionPref.getFirewallPortOverride();

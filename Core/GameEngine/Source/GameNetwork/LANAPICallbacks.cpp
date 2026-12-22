@@ -77,7 +77,7 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 		case RET_DUPLICATE_NAME:
 			return TheGameText->fetch("LAN:ErrorDuplicateName");
 		case RET_CRC_MISMATCH:
-			return TheGameText->fetch("LAN:ErrorCRCMismatch");
+			return TheGameText->fetch("GUI:HypersonicOtherVersion")	/* Hypersonic @feature (D-318) */;
 		case RET_GAME_STARTED:
 			return TheGameText->fetch("LAN:ErrorGameStarted");
 		case RET_GAME_EXISTS:

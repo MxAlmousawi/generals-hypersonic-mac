@@ -179,6 +179,48 @@ void LANAPI::reset()
 
 }
 
+// Hypersonic @feature (Generals Hypersonic D-318) see LANAPI.h
+struct HypersonicVersionTag
+{
+	UnsignedInt magic;
+	UnsignedInt exeCRC;
+	UnsignedInt iniCRC;
+};
+static const UnsignedInt HYPERSONIC_VERSION_MAGIC = 0x31565948;	// "HYV1"
+
+// where the tag goes, or -1 when the options text needs that room
+static Int hypersonicVersionTagOffset( const LANMessage *msg )
+{
+	const Int size = ARRAY_SIZE(msg->GameInfo.options);
+	const Int offset = size - (Int)sizeof(HypersonicVersionTag);
+	Int length = 0;
+	while (length < size && msg->GameInfo.options[length] != 0)
+		++length;
+	return (length < offset) ? offset : -1;
+}
+
+void hypersonicTagHostVersion( LANMessage *msg )
+{
+	const Int offset = hypersonicVersionTagOffset(msg);
+	if (offset < 0)
+		return;
+	HypersonicVersionTag tag;
+	tag.magic = HYPERSONIC_VERSION_MAGIC;
+	tag.exeCRC = TheGlobalData->m_exeCRC;
+	tag.iniCRC = TheGlobalData->m_iniCRC;
+	memcpy(msg->GameInfo.options + offset, &tag, sizeof(tag));
+}
+
+Bool hypersonicHostVersionDiffers( const LANMessage *msg, Bool known )
+{
+	const Int offset = hypersonicVersionTagOffset(msg);
+	if (offset < 0)
+		return known;	// no room for the tag (a full lobby): what this host said earlier; a new host checks us itself as well
+	HypersonicVersionTag tag;
+	memcpy(&tag, msg->GameInfo.options + offset, sizeof(tag));
+	return tag.magic != HYPERSONIC_VERSION_MAGIC || tag.exeCRC != TheGlobalData->m_exeCRC || tag.iniCRC != TheGlobalData->m_iniCRC;
+}
+
 void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 {
 	if (ip != 0)
@@ -634,6 +676,17 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 		return;
 	}
 
+	// Hypersonic @feature (D-318) another version would go out of sync during the match: say so instead. Checked here too,
+	// because a host from before D-318 lets everybody in.
+	if (game->getHypersonicOtherVersion())
+	{
+		m_pendingAction = ACT_NONE;
+		m_expiration = 0;
+		m_directConnectRemoteIP = 0;	// else every further announcement of that host would try again
+		OnGameJoin( RET_CRC_MISMATCH, nullptr );
+		return;
+	}
+
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_REQUEST_JOIN;
 	fillInLANMessage( &msg );
@@ -721,6 +774,7 @@ void LANAPI::RequestGameAnnounce()
 			reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 
 			strlcpy(reply.GameInfo.options,gameOpts.str(), ARRAY_SIZE(reply.GameInfo.options));
+			hypersonicTagHostVersion(&reply);	// Hypersonic @feature (D-318)
 			wcslcpy(reply.GameInfo.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameInfo.gameName));
 			reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 			reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();

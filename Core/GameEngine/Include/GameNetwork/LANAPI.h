@@ -269,6 +269,11 @@ struct LANMessage
 };
 #pragma pack(pop)
 
+// Hypersonic @feature (D-318) version check on joining. The host puts its version (exe and INI CRC) at the unused end of
+// the options buffer of MSG_GAME_ANNOUNCE, behind the text, where older versions do not look.
+void hypersonicTagHostVersion( LANMessage *msg );	///< call after GameInfo.options is filled in
+Bool hypersonicHostVersionDiffers( const LANMessage *msg, Bool known );	///< also TRUE for a host from before this check; known: the answer when the options leave no room for the tag
+
 static_assert(sizeof(LANMessage) <= MAX_LANAPI_PACKET_SIZE, "LANMessage struct cannot be larger than the max packet size");
 
 
