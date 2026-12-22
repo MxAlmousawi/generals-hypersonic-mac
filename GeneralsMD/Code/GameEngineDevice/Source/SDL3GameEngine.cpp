@@ -675,10 +675,6 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 		updateTextInputState();
 	}
-
-	if (SDL3Mouse *mouse = dynamic_cast<SDL3Mouse*>(TheMouse)) {
-		mouse->flushHeldLeftUp(false);
-	}
 }
 
 // GeneralsX @bugfix felipebraz 01/04/2026 Enable SDL text input only while an entry gadget owns focus.

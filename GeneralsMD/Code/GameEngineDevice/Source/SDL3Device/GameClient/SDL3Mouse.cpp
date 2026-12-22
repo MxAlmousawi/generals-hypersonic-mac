@@ -116,6 +116,15 @@ struct RIFFChunk
 
 static_assert(sizeof(ANIHeader) == 36, "ANIHeader size is not 36 bytes");
 
+// Hypersonic @bugfix (D-329) on a tester's MacBook the first press on a button acted like two clicks: a list opened at the
+// press and closed at the release. That needs down, up, down ... up, with the first pair within a few milliseconds. The
+// release of a very short press waits a moment; a new press right behind it at the same place is the same press going on,
+// so both are dropped. No finger clicks twice that fast; the times are the system's own, so a slow frame cannot join two
+// clicks. Mac only.
+static const Uint64 BOUNCE_SHORT_PRESS_NS = 40 * SDL_NS_PER_MS;
+static const Uint64 BOUNCE_GAP_NS = 50 * SDL_NS_PER_MS;
+static const float BOUNCE_DISTANCE = 6.0f;
+
 static RIFFChunk* getNextChunk(RIFFChunk* chunk)
 {
 	return (RIFFChunk*)((char*)chunk + sizeof(RIFFChunk) + chunk->size - 4);
@@ -144,8 +153,8 @@ SDL3Mouse::SDL3Mouse(SDL_Window* window)
 	  m_MiddleButtonDownTime(0),
 	  m_LastFrameNumber(0),  // GeneralsX @bugfix felipebraz 18/02/2026 Initialize frame tracking
 	  m_directionFrame(0),    // GeneralsX @bugfix BenderAI 22/02/2026 Initialize cursor direction frame
-	  m_hasHeldLeftUp(false),
-	  m_lastLeftDownNs(0),
+	  m_waitingUpIndex(-1),
+	  m_lastLeftDown{},
 	  m_lastSetCursor(INVALID_MOUSE_CURSOR),
 	  m_lastSetDirectionFrame(-1)
 {
@@ -402,7 +411,7 @@ void SDL3Mouse::reset(void)
 	memset(m_eventBuffer, 0, sizeof(m_eventBuffer));
 	m_nextFreeIndex = 0;
 	m_nextGetIndex = 0;
-	m_hasHeldLeftUp = false;
+	m_waitingUpIndex = -1;
 }
 
 /**
@@ -590,7 +599,6 @@ void SDL3Mouse::loseFocus()
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Block cursor capture while unfocused, as Win32Mouse does; without this a pointer
 	// entering the background window re-captured the cursor and edge-scrolled the camera.
 	Mouse::loseFocus();
-	flushHeldLeftUp(true);
 	m_LostFocus = true;           // GeneralsX @bugfix felipebraz 18/02/2026 Set focus flag
 	releaseCapture();
 }
@@ -663,6 +671,14 @@ UnsignedByte SDL3Mouse::getMouseEvent(MouseIO *result, Bool flush)
 	// GeneralsX @refactor felipebraz 16/02/2026 Fighter19 pattern: raw SDL_Event with sentinel
 	if (m_eventBuffer[m_nextGetIndex].type == SDL_EVENT_FIRST) {
 		return MOUSE_NONE;
+	}
+
+	// Hypersonic @bugfix (D-329) a waiting release holds back itself and what came after it, so the order stays
+	if (m_waitingUpIndex == (Int)m_nextGetIndex) {
+		if (!m_LostFocus && SDL_GetTicksNS() <= m_eventBuffer[m_nextGetIndex].button.timestamp + BOUNCE_GAP_NS) {
+			return MOUSE_NONE;
+		}
+		m_waitingUpIndex = -1;
 	}
 
 	// Translate SDL_Event to MouseIO
@@ -925,64 +941,11 @@ void SDL3Mouse::scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, i
  *
  * GeneralsX @refactor felipebraz 16/02/2026 Fighter19 event model
  */
-// Hypersonic @bugfix (D-329) on a tester's MacBook the first press on a button acted like two clicks: a list opened at the
-// press and closed at the release. That needs down, up, down ... up, with the first pair within a few milliseconds. The
-// release of a very short press waits a moment; a new press right behind it is the same press going on, so both are
-// dropped. No finger clicks twice that fast; the times are the system's own, so a slow frame cannot join two clicks.
-static const Uint64 BOUNCE_SHORT_PRESS_NS = 40 * SDL_NS_PER_MS;
-static const Uint64 BOUNCE_GAP_NS = 50 * SDL_NS_PER_MS;
-
 void SDL3Mouse::addSDLEvent(SDL_Event *event)
 {
 	if (!event) {
 		return;
 	}
-
-	if (event->type != SDL_EVENT_MOUSE_BUTTON_DOWN && event->type != SDL_EVENT_MOUSE_BUTTON_UP) {
-		pushEvent(event);
-		return;
-	}
-
-	// Hypersonic @feature (D-329) the first clicks go to last_start.txt, to see what a trackpad really sends
-	static Int s_loggedClicks = 0;
-	if (s_loggedClicks < 300) {
-		++s_loggedClicks;
-		fprintf(stderr, "[INPUT] %llu ms mouse %u %s button %d clicks %d system buttons 0x%x\n", (unsigned long long)(event->button.timestamp / SDL_NS_PER_MS),
-			(unsigned)event->button.which, event->button.down ? "down" : "up", (int)event->button.button, (int)event->button.clicks,
-			(unsigned)SDL_GetGlobalMouseState(nullptr, nullptr));
-	}
-
-	if (event->button.button == SDL_BUTTON_LEFT) {
-		const Uint64 now = event->button.timestamp;
-		if (event->button.down) {
-			if (m_hasHeldLeftUp) {
-				m_hasHeldLeftUp = false;
-				if (now <= m_heldLeftUp.button.timestamp + BOUNCE_GAP_NS) {
-					fprintf(stderr, "[INPUT] %llu ms second press ignored\n", (unsigned long long)(now / SDL_NS_PER_MS));
-					return;
-				}
-				pushEvent(&m_heldLeftUp);
-			}
-			m_lastLeftDownNs = now;
-		} else if (!m_hasHeldLeftUp && now < m_lastLeftDownNs + BOUNCE_SHORT_PRESS_NS) {
-			m_heldLeftUp = *event;
-			m_hasHeldLeftUp = true;
-			return;
-		}
-	}
-	pushEvent(event);
-}
-
-void SDL3Mouse::flushHeldLeftUp(Bool force)
-{
-	if (m_hasHeldLeftUp && (force || SDL_GetTicksNS() > m_heldLeftUp.button.timestamp + BOUNCE_GAP_NS)) {
-		m_hasHeldLeftUp = false;
-		pushEvent(&m_heldLeftUp);
-	}
-}
-
-void SDL3Mouse::pushEvent(const SDL_Event *event)
-{
 
 	// Filter only mouse-related events
 	if (event->type != SDL_EVENT_MOUSE_MOTION &&
@@ -1000,6 +963,29 @@ void SDL3Mouse::pushEvent(const SDL_Event *event)
 		return;
 	}
 
+	if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+		// Hypersonic @feature (D-329) the first clicks go to last_start.txt, to see what a trackpad really sends
+		static Int s_loggedClicks = 0;
+		if (s_loggedClicks < 300) {
+			++s_loggedClicks;
+			fprintf(stderr, "[INPUT] %llu ms mouse %u %s button %d clicks %d system buttons 0x%x\n", (unsigned long long)(event->button.timestamp / SDL_NS_PER_MS),
+				(unsigned)event->button.which, event->button.down ? "down" : "up", (int)event->button.button, (int)event->button.clicks,
+				(unsigned)SDL_GetGlobalMouseState(nullptr, nullptr));
+		}
+#ifdef __APPLE__
+		if (event->button.button == SDL_BUTTON_LEFT) {
+			if (event->button.down) {
+				if (isSamePress(*event)) {
+					return;
+				}
+				m_lastLeftDown = event->button;
+			} else if (event->button.timestamp < m_lastLeftDown.timestamp + BOUNCE_SHORT_PRESS_NS) {
+				m_waitingUpIndex = (Int)m_nextFreeIndex;
+			}
+		}
+#endif
+	}
+
 	// Copy entire event to buffer
 	m_eventBuffer[m_nextFreeIndex] = *event;
 
@@ -1008,6 +994,37 @@ void SDL3Mouse::pushEvent(const SDL_Event *event)
 
 	// Advance write position (circular buffer)
 	m_nextFreeIndex = nextFreeIndex;
+}
+
+/**
+ * Hypersonic @bugfix (D-329) TRUE when this press follows a waiting release at once: that release is taken back.
+ */
+Bool SDL3Mouse::isSamePress(const SDL_Event &down)
+{
+	const Int index = m_waitingUpIndex;
+	m_waitingUpIndex = -1;
+	if (index < 0) {
+		return FALSE;
+	}
+
+	SDL_Event &up = m_eventBuffer[index];
+	if (down.button.timestamp > up.button.timestamp + BOUNCE_GAP_NS ||
+		fabsf(down.button.x - m_lastLeftDown.x) > BOUNCE_DISTANCE || fabsf(down.button.y - m_lastLeftDown.y) > BOUNCE_DISTANCE) {
+		return FALSE;
+	}
+
+	fprintf(stderr, "[INPUT] %llu ms second press ignored\n", (unsigned long long)(down.button.timestamp / SDL_NS_PER_MS));
+
+	// the slot stays in its place in the buffer, as a plain mouse move
+	const SDL_MouseButtonEvent was = up.button;
+	SDL_zero(up);
+	up.type = SDL_EVENT_MOUSE_MOTION;
+	up.motion.timestamp = was.timestamp;
+	up.motion.windowID = was.windowID;
+	up.motion.which = was.which;
+	up.motion.x = was.x;
+	up.motion.y = was.y;
+	return TRUE;
 }
 
 /**

@@ -525,10 +525,11 @@ fi
 
 # Hypersonic @bugfix (D-329) the game must be the very process macOS started for this app (exec, no pipe): as a child of
 # this script it is a second program that macOS may never make the active one (no Esc, no game cursors). After exec this
-# script is gone, so two helpers watch the game's process ($$ stays its number); they must not get the app's libraries.
+# script is gone, so two helpers watch the game's process ($$ stays its number). They are started from a passing shell, so they are
+# not the game's children, and they must not get the app's libraries.
 if [[ "${HYPERSONIC_NO_DIALOG:-0}" != "1" ]]; then
     # never close without a word: a start that ends with an error within 30 s shows where the log is
-    (
+    ( (
         unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
         _n=0
         while kill -0 $$ 2>/dev/null; do
@@ -539,16 +540,18 @@ if [[ "${HYPERSONIC_NO_DIALOG:-0}" != "1" ]]; then
         grep -q "Exiting with code 0" "${HYP_LOG}" && exit 0
         _answer="$(/usr/bin/osascript -e 'activate' -e 'button returned of (display dialog "The game closed right after starting. Please send the file last_start.txt to the mod developer." with title "Generals Hypersonic" buttons {"Close", "Show File"} default button "Show File")' 2>/dev/null)"
         [[ "${_answer}" == "Show File" ]] && /usr/bin/open -R "${HYP_LOG}"
-    ) < /dev/null > /dev/null 2>&1 &
+    ) < /dev/null > /dev/null 2>&1 & )
     # which program does macOS see as the active one while the game runs?
-    (
+    ( (
         unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
         for _t in 20 60 180; do
-            sleep "${_t}"
-            kill -0 $$ 2>/dev/null || exit 0
+            for ((_n = 0; _n < _t; _n++)); do
+                sleep 1
+                kill -0 $$ 2>/dev/null || exit 0
+            done
             { echo "[FRONT] the game is process $$, in front is:"; /usr/bin/lsappinfo info "$(/usr/bin/lsappinfo front)" | head -6; } >> "${HYP_LOG}" 2>&1
         done
-    ) < /dev/null > /dev/null 2>&1 &
+    ) < /dev/null > /dev/null 2>&1 & )
 fi
 exec "${BIN_DIR}/GeneralsHypersonic" "${MOD_ARGS[@]}" "$@" > >(
     grep --line-buffered -v -e "Unimplemented render state D3DRS_PATCHSEGMENTS" -e "No accelerated colorspace conversion" | tee -a "${HYP_LOG}"
