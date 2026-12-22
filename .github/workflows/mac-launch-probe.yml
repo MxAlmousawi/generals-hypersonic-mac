@@ -43,7 +43,7 @@ jobs:
           (cd /Applications && zip -qyr /tmp/new.zip "Hyp New.app"); mkdir /tmp/z; ditto -x -k /tmp/new.zip /tmp/z; codesign --verify --deep --strict "/tmp/z/Hyp New.app"; ls -l "/tmp/z/Hyp New.app/Contents/MacOS"
       - name: Start them like a player
         run: |
-          set -x
+          set +e -x
           csrutil status || true
           tccutil reset All test.hyp.old || true; tccutil reset All test.hyp.new || true
           T="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
@@ -51,8 +51,8 @@ jobs:
           L="$HOME/Library/Application Support/Generals Hypersonic"
           for app in "Hyp Old" "Hyp New"; do
             rm -rf "$L"; START="$(date '+%Y-%m-%d %H:%M:%S')"
-            open "/Applications/$app.app"; sleep 9; screencapture -x "logs/$app.png" || true
-            sleep 9; ps -axo pid,ppid,command | grep "Hyp \|osascript" | grep -v grep
+            open "/Applications/$app.app"; sleep 3; ps -axo pid,ppid,command | grep "Hyp \|osascript\|tee " | grep -v grep
+            screencapture -x "logs/$app.png"; sleep 9
             log show --start "$START" --style compact --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null | grep -i "hyp\|bash" | cut -c1-600 | head -60 > "logs/$app tcc.txt"
             cp /tmp/old_start.txt logs/ 2>/dev/null; cp "$L/last_start.txt" "logs/$app last_start.txt" 2>/dev/null
             pkill -f "$app.app" ; pkill osascript
