@@ -83,7 +83,7 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 		case RET_SIMULATION_MISMATCH:
 			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:SimulationProfileMismatch", L"All players must use the same simulation rate and compatible game builds.");
 		case RET_CRC_MISMATCH:
-			return TheGameText->fetch("LAN:ErrorCRCMismatch");
+			return TheGameText->fetch("GUI:HypersonicOtherVersion")	/* Hypersonic @feature (D-318) */;
 		case RET_GAME_STARTED:
 			return TheGameText->fetch("LAN:ErrorGameStarted");
 		case RET_GAME_EXISTS:

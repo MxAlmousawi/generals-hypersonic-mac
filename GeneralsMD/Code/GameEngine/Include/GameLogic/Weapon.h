@@ -708,6 +708,7 @@ private:
 	AsciiString m_clusterWeaponName;									///< ... each dealing this weapon's damage and ProjectileDetonationFX
 	const WeaponTemplate* m_clusterWeapon;						///< post-loaded m_clusterWeaponName
 	Bool m_ignoresCountermeasures;									///< (D-055) its missiles are never diverted by countermeasure flares
+	Real m_countermeasuresEvasionRate;							///< (D-316) <0: the target's own EvasionRate; else the chance flares divert its missiles
 	Bool m_scaleDetonationFX;												///< (D-060) play ProjectileDetonationFX scaled by this blast's damage
 	Bool m_fxAtTarget;															///< (D-148) FireFX / detonation FX at the target point (a launcher cook-off fired by its facility)
 	Real m_fxScale;																	///< (D-148) fixed size factor of its FireFX and detonation FX (1 = as authored)

@@ -892,6 +892,15 @@ Int parseSync(char *args[], int)
 	return 1;
 }
 
+// Hypersonic @feature (Generals Hypersonic D-318) -hypersonicMultiInstance: several copies of the game on one PC, each
+// with its own instance index, local IP (127.0.0.n), options, LAN name and logs (TheSuperHackers' multi client instance
+// support, normally only in RTS_DEBUG_MULTI_INSTANCE builds), so the owner can test LAN/online play on one laptop.
+Int parseHypersonicMultiInstance(char *args[], int)
+{
+	rts::ClientInstance::setMultiInstance(TRUE);
+	return 1;
+}
+
 Int parseNoShellMap(char *args[], int)
 {
 	TheWritableGlobalData->m_shellMapOn = FALSE;
@@ -1283,6 +1292,9 @@ static CommandLineParam paramsForStartup[] =
 	// You can pass this multiple times to play back multiple replays.
 	// You can also include wildcards. The file must be in the replay folder or in a subfolder.
 	{ "-replay", parseReplay },
+
+	// Hypersonic @feature (D-318) several game copies on one PC for LAN tests (own IP 127.0.0.n each)
+	{ "-hypersonicMultiInstance", parseHypersonicMultiInstance },
 
 	// TheSuperHackers @feature helmutbuhler 23/05/2025
 	// Simulate each replay in a separate process and use 1..N processes at the same time.

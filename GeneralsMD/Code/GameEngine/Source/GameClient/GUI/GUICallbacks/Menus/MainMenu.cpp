@@ -83,6 +83,14 @@
 #endif
 
 #include "GameClient/InGameUI.h"
+#include "GameClient/ClientInstance.h"	// Hypersonic @feature (D-318)
+#include "GameClient/GadgetPushButton.h"	// Hypersonic @feature (D-318)
+#include "GameClient/GadgetStaticText.h"	// Hypersonic @feature (D-318)
+#include "GameClient/DisplayStringManager.h"	// Hypersonic @feature (D-318)
+#ifdef _WIN32
+#include "GameNetwork/IPEnumeration.h"	// Hypersonic @feature (D-318)
+#include <shellapi.h>	// Hypersonic @feature (D-318) ShellExecuteW
+#endif
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker for tagged release builds
 #ifdef SAGE_UPDATE_CHECK
@@ -276,6 +284,146 @@ void HandleCanceledDownload( Bool resetDropDown )
 	{
 		dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 		TheTransitionHandler->setGroup("MainMenuDefaultMenuLogoFade");
+	}
+}
+
+// Hypersonic @feature (Generals Hypersonic D-318): the Online button opens a play-online guide instead of the dead
+// GameSpy login: Radmin VPN (free, works in Iran) joins every player's PC into one LAN, then Network (LAN) is used.
+// Radmin is only for Windows: elsewhere the guide explains playing on the same network, without the download button.
+static void hypersonicShowOnlineGuide();
+
+#ifdef _WIN32
+// Hypersonic @feature (D-318) the first Radmin VPN address (26.x.x.x) of this PC, 0 if Radmin is not running
+static UnsignedInt hypersonicRadminIP()
+{
+	IPEnumeration IPs;
+	for( EnumeratedIP *ip = IPs.getAddresses(); ip; ip = ip->getNext() )
+	{
+		if( ((ip->getIP() >> 24) & 0xff) == 26 )
+			return ip->getIP();
+	}
+	return 0;
+}
+
+// Hypersonic @feature (D-318) "Download Radmin VPN": open its site in the browser, then show the guide again
+static void hypersonicOnlineDownload()
+{
+	ShellExecuteW( nullptr, L"open", L"https://www.radmin-vpn.com/", nullptr, nullptr, SW_SHOWNORMAL );
+	hypersonicShowOnlineGuide();
+}
+#endif
+
+// Hypersonic @feature (D-318) "Network (LAN)": the LAN lobby on the Radmin address when there is one (this session only,
+// the IP saved in the options is not changed), so a home-network IP picked earlier cannot hide the online games
+static void hypersonicOnlineLan()
+{
+#ifdef _WIN32
+	const UnsignedInt radmin = rts::ClientInstance::isMultiInstance() ? 0 : hypersonicRadminIP();
+	if( radmin )
+		TheWritableGlobalData->m_defaultIP = radmin;
+#endif
+	TheShell->push( "Menus/LanLobbyMenu.wnd" );
+	TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
+}
+
+// Hypersonic @feature (D-318) "Back": the main menu again
+static void hypersonicOnlineBack()
+{
+	HandleCanceledDownload( TRUE );
+}
+
+// Hypersonic @feature (D-318) the window's own font, made smaller (not below 7) until the text fits into width x height;
+// wrap: the text breaks into lines at that width (else it is one line)
+static GameFont *hypersonicFitFont( GameWindow *window, const UnicodeString& text, Int width, Int height, Bool wrap )
+{
+	GameFont *font = window->winGetFont();
+	DisplayString *measure = font ? TheDisplayStringManager->newDisplayString() : nullptr;
+	if( !measure )
+		return font;
+	for( Int size = font->pointSize; ; --size )
+	{
+		Int textWidth = 0, textHeight = 0;
+		measure->setFont( font );
+		measure->setWordWrap( wrap ? width : 0 );
+		measure->setText( text );
+		measure->getSize( &textWidth, &textHeight );
+		if( (textWidth <= width && textHeight <= height) || size <= 7 )
+			break;
+		GameFont *smaller = TheWindowManager->winFindFont( font->nameString, size - 1, font->bold );
+		if( !smaller )
+			break;
+		font = smaller;
+	}
+	TheDisplayStringManager->freeDisplayString( measure );
+	return font;
+}
+
+static void hypersonicShowOnlineGuide()
+{
+	// the stock message box, enlarged and laid out again below: its own buttons only have room for "Yes" / "No"
+	const Int width = TheDisplay->getWidth() * 72 / 100;
+	const Int height = TheDisplay->getHeight() * 80 / 100;
+#ifdef _WIN32
+	UnicodeString body = TheGameText->fetch( "GUI:HypersonicOnlineBody" );
+	if( !hypersonicRadminIP() )
+		body.concat( TheGameText->fetch( "GUI:HypersonicOnlineNoRadmin" ) );
+	GameWindow *box = TheWindowManager->gogoMessageBox( (TheDisplay->getWidth() - width) / 2, (TheDisplay->getHeight() - height) / 2,
+		width, height, MSG_BOX_YES | MSG_BOX_NO | MSG_BOX_CANCEL, TheGameText->fetch( "GUI:HypersonicOnlineTitle" ), body,
+		hypersonicOnlineDownload, hypersonicOnlineLan, nullptr, hypersonicOnlineBack );
+	const Int firstButton = 0;
+#else
+	UnicodeString body = TheGameText->fetch( "GUI:HypersonicOnlineBodyMac" );
+	GameWindow *box = TheWindowManager->gogoMessageBox( (TheDisplay->getWidth() - width) / 2, (TheDisplay->getHeight() - height) / 2,
+		width, height, MSG_BOX_NO | MSG_BOX_CANCEL, TheGameText->fetch( "GUI:HypersonicOnlineTitle" ), body,
+		nullptr, hypersonicOnlineLan, nullptr, hypersonicOnlineBack );
+	const Int firstButton = 1;	// no download button
+#endif
+	if( !box )
+		return;
+
+	const Int margin = width * 5 / 100;
+	const Int gap = width * 2 / 100;
+	const Int buttonWidth = (width - 2 * margin - 2 * gap) / 3;	// a third of the row also when there are two
+	const Int rowX = (width - (3 - firstButton) * buttonWidth - (2 - firstButton) * gap) / 2;
+	const Int buttonHeight = height * 8 / 100;
+	const Int buttonY = height - height * 8 / 100 - buttonHeight;
+
+	static const char *const buttonNames[3] = { "MessageBox.wnd:ButtonYes", "MessageBox.wnd:ButtonNo", "MessageBox.wnd:ButtonCancel" };
+	static const char *const buttonTexts[3] = { "GUI:HypersonicOnlineDownload", "GUI:HypersonicOnlineLan", "GUI:HypersonicOnlineBack" };
+	GameWindow *buttons[3];
+	GameFont *buttonFont = nullptr;	// one font for all three: the smallest any of them needs
+	Int i;
+	for( i = firstButton; i < 3; ++i )
+	{
+		buttons[i] = TheWindowManager->winGetWindowFromId( box, TheNameKeyGenerator->nameToKey( buttonNames[i] ) );
+		if( !buttons[i] )
+			continue;
+		const UnicodeString text = TheGameText->fetch( buttonTexts[i] );
+		buttons[i]->winSetSize( buttonWidth, buttonHeight );
+		buttons[i]->winSetPosition( rowX + (i - firstButton) * (buttonWidth + gap), buttonY );
+		GadgetButtonSetText( buttons[i], text );
+		GameFont *font = hypersonicFitFont( buttons[i], text, buttonWidth * 84 / 100, buttonHeight, FALSE );
+		if( font && (!buttonFont || font->pointSize < buttonFont->pointSize) )
+			buttonFont = font;
+	}
+	for( i = firstButton; i < 3; ++i )
+	{
+		if( buttons[i] && buttonFont )
+			buttons[i]->winSetFont( buttonFont );
+	}
+
+	GameWindow *message = TheWindowManager->winGetWindowFromId( box, TheNameKeyGenerator->nameToKey( "MessageBox.wnd:StaticTextMessage" ) );
+	if( message )
+	{
+		const Int messageY = height * 16 / 100;	// below the title
+		const Int messageWidth = width - 2 * margin;
+		const Int messageHeight = buttonY - height * 3 / 100 - messageY;
+		message->winSetSize( messageWidth, messageHeight );
+		message->winSetPosition( margin, messageY );
+		// the text gadget wraps at its width - 10
+		GameFont *font = hypersonicFitFont( message, body, messageWidth - 10, messageHeight - 10, TRUE );
+		if( font )
+			GadgetStaticTextSetFont( message, font );
 	}
 }
 
@@ -2029,15 +2177,8 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
 				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
 
-#if defined(SAGE_USE_NGMP)
-				// GeneralsX @feature GeneralsOnline - Silent refresh token login with browser fallback
-				NGMP_OnlineServicesManager::getInstance().init();
-				if (!NGMP_OnlineServicesManager::getInstance().isLoggedIn()) {
-					NGMP_OnlineServicesManager::getInstance().beginLogin();
-				}
-#elif defined(SAGE_USE_GAMESPY)
-				StartPatchCheck();
-#endif
+				// Hypersonic @feature (D-318): the play-online guide (Radmin VPN), not GameSpy or the Generals Online login
+				hypersonicShowOnlineGuide();
 //				localAnimateWindowManager->reverseAnimateWindow();
 				dropDown = DROPDOWN_NONE;
 

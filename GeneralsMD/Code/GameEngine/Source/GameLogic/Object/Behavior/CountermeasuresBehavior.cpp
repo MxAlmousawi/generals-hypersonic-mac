@@ -102,7 +102,7 @@ CountermeasuresBehavior::~CountermeasuresBehavior()
 }
 
 // ------------------------------------------------------------------------------------------------
-void CountermeasuresBehavior::reportMissileForCountermeasures( Object *missile )
+void CountermeasuresBehavior::reportMissileForCountermeasures( Object *missile, Real evasionRateOverride )
 {
 	if( !missile )
 	{
@@ -118,7 +118,9 @@ void CountermeasuresBehavior::reportMissileForCountermeasures( Object *missile )
 		//be diverted.
 		const CountermeasuresBehaviorModuleData *data = getCountermeasuresBehaviorModuleData();
 
-		if( GameLogicRandomValueReal( 0.0f, 1.0f ) < data->m_evasionRate )
+		// Hypersonic @feature (D-316): the firing weapon's CountermeasuresEvasionRate (>= 0) replaces EvasionRate
+		const Real evasionRate = evasionRateOverride >= 0.0f ? evasionRateOverride : data->m_evasionRate;
+		if( GameLogicRandomValueReal( 0.0f, 1.0f ) < evasionRate )
 		{
 			//This missile will be diverted!
 			ProjectileUpdateInterface* pui = nullptr;

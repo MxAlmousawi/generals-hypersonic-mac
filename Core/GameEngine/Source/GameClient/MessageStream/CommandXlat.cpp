@@ -1689,17 +1689,21 @@ GameMessage::Type CommandTranslator::handleWaypointModeCommand( const Coord3D *p
 // already showed it; this explains the click like the stock "can't build there" messages: a line on screen plus
 // the stock no-can-do beep. Client only (reads the logic, changes nothing), only for clicks of the local player.
 //-------------------------------------------------------------------------------------------------
-static void showMinimumRangeRefusal( const CommandButton *command, const Coord3D *pos )
+// Hypersonic @feature (D-320): the search is shared with the cursor label below, so both always agree.
+static const SpecialPowerModuleInterface *findMinimumRangeRefusal( const CommandButton *command, const Coord3D *pos,
+	const Object **sourceOut, Real *minRangeOut )
 {
 	if( command == nullptr || pos == nullptr || !BitIsSet( command->getOptions(), NEED_TARGET_POS ) )
-		return;
+		return nullptr;
+	if( command->getCommandType() != GUI_COMMAND_SPECIAL_POWER && command->getCommandType() != GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+		return nullptr;
 	const SpecialPowerTemplate *spTemplate = command->getSpecialPowerTemplate();
 	Player *player = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
 	if( spTemplate == nullptr || player == nullptr )
-		return;
+		return nullptr;
 	// a black-shroud spot is refused for that too (ActionManager): say nothing rather than half the reason
 	if( ThePartitionManager->getShroudStatusForPlayer( player->getPlayerIndex(), pos ) == CELLSHROUD_SHROUDED )
-		return;
+		return nullptr;
 
 	// the sources the click was checked against (handleGuiCommand): the shortcut's most ready one, or the selection
 	std::vector<Object *> sources;
@@ -1732,6 +1736,22 @@ static void showMinimumRangeRefusal( const CommandButton *command, const Coord3D
 		if( minRange <= 0.0f )
 			continue;
 
+		*sourceOut = source;
+		*minRangeOut = minRange;
+		return mod;
+	}
+	return nullptr;
+}
+
+static void showMinimumRangeRefusal( const CommandButton *command, const Coord3D *pos )
+{
+	const Object *source = nullptr;
+	Real minRange = 0.0f;
+	const SpecialPowerModuleInterface *mod = findMinimumRangeRefusal( command, pos, &source, &minRange );
+	if( mod == nullptr )
+		return;
+	const SpecialPowerTemplate *spTemplate = command->getSpecialPowerTemplate();
+	{
 		// the strike's name: the munition (Fateh-110, ...), else the power's countdown label ("GUI:<power>",
 		// Khorramshahr-4 Strike), else the source building
 		UnicodeString name;
@@ -1753,8 +1773,34 @@ static void showMinimumRangeRefusal( const CommandButton *command, const Coord3D
 		TheInGameUI->message( AsciiString( "GUI:HypersonicMinimumRange" ), name.str(), REAL_TO_INT( minRange ) );
 		static AudioEventRTS noCanDoSound( "NoCanDoSound" );	// as PlaceEventTranslator's "can't build there"
 		TheAudio->addAudioEvent( &noCanDoSound );
-		return;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @feature (Generals Hypersonic D-320): while a strike is aimed at a spot it refuses only for its
+// minimum range (the invalid cursor shows there), a short label next to the cursor says why ("Too close").
+// Called for the mouse-over hint, which runs every client frame; the mouse-over cases clear it first, and
+// Mouse lets it lapse when no hint renews it. Client only, reads the logic, never for the AI or scripts.
+//-------------------------------------------------------------------------------------------------
+static void showMinimumRangeCursorLabel( const CommandButton *command, const Coord3D *pos )
+{
+	if( TheMouse == nullptr || TheGameText == nullptr )
+		return;
+	// the cursor over the control bar or another opaque window is an arrow (InGameUI::createCommandHint)
+	const MouseIO *io = TheMouse->getMouseStatus();
+	GameWindow *window = ( io && TheWindowManager ) ? TheWindowManager->getWindowUnderCursor( io->pos.x, io->pos.y ) : nullptr;
+	for( ; window != nullptr; window = window->winGetParent() )
+	{
+		if( window->winGetInputFunc() == LeftHUDInput )
+			break;
+		if( !BitIsSet( window->winGetStatus(), WIN_STATUS_SEE_THRU ) )
+			return;
+	}
+
+	const Object *source = nullptr;
+	Real minRange = 0.0f;
+	if( findMinimumRangeRefusal( command, pos, &source, &minRange ) != nullptr )
+		TheMouse->setHypersonicCursorWarning( TheGameText->fetch( "GUI:HypersonicTooClose" ) );
 }
 
 GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *command, Drawable *draw, Object *obj, const Coord3D *pos, CommandEvaluateType type )
@@ -1862,6 +1908,9 @@ GameMessage::Type CommandTranslator::handleGuiCommand( const CommandButton *comm
 		if( type == DO_COMMAND
 			&& ( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER || command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT ) )
 			showMinimumRangeRefusal( command, pos );
+		// Hypersonic @feature (D-320): and say it next to the cursor while aiming there
+		else if( type == DO_HINT )
+			showMinimumRangeCursorLabel( command, pos );
 
 		msgType = GameMessage::MSG_INVALID_GUICOMMAND_HINT;
 		GameMessage *hintMessage = TheMessageStream->appendMessage( msgType );
@@ -4873,6 +4922,9 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		// --------------------------------------------------------------------------------------------
 		case GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT:
 		{
+			// Hypersonic @feature (D-320): the "Too close" cursor label lives only as long as this hint sets it again
+			if( TheMouse )
+				TheMouse->setHypersonicCursorWarning( UnicodeString::TheEmptyString );
 			const CommandButton *command = TheInGameUI->getGUICommand();
 			if( TheInGameUI->getSelectCount() > 0 ||
 					(command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT) ) // If something is selected
@@ -4907,6 +4959,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_MOUSEOVER_LOCATION_HINT:
 		{
 			Coord3D position = msg->getArgument( 0 )->location;
+
+			// Hypersonic @feature (D-320): the "Too close" cursor label lives only as long as this hint sets it again
+			if( TheMouse )
+				TheMouse->setHypersonicCursorWarning( UnicodeString::TheEmptyString );
 
 			//
 			// This message occurs whenever the mouse cursor moves off of a drawable, in which

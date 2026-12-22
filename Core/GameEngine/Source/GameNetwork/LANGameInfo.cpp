@@ -112,6 +112,7 @@ LANGameInfo::LANGameInfo()
 	m_lastHeard = 0;
 	m_next = nullptr;
 	m_isDirectConnect = false;
+	m_hypersonicOtherVersion = FALSE;	// Hypersonic @feature (D-318)
 	//
 	for (Int i = 0; i< MAX_SLOTS; ++i)
 		setSlotPointer(i, &m_LANSlot[i]);

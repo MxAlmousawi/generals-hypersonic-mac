@@ -106,7 +106,7 @@ public:
 class CountermeasuresBehaviorInterface
 {
 public:
-	virtual void reportMissileForCountermeasures( Object *missile ) = 0;
+	virtual void reportMissileForCountermeasures( Object *missile, Real evasionRateOverride ) = 0;	///< (D-316) override < 0: EvasionRate
 	virtual ObjectID calculateCountermeasureToDivertTo( const Object& victim ) = 0;
 	virtual void reloadCountermeasures() = 0;
 	virtual Bool isActive() const = 0;
@@ -141,7 +141,7 @@ public:
 	virtual DisabledMaskType getDisabledTypesToProcess() const override { return MAKE_DISABLED_MASK( DISABLED_HELD ); }
 
 	// CountermeasuresBehaviorInterface
-	virtual void reportMissileForCountermeasures( Object *missile ) override;
+	virtual void reportMissileForCountermeasures( Object *missile, Real evasionRateOverride ) override;
 	virtual ObjectID calculateCountermeasureToDivertTo( const Object& victim ) override;
 	virtual void reloadCountermeasures() override;
 	virtual Bool isActive() const override;

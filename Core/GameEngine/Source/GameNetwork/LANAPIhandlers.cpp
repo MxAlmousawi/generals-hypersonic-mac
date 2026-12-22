@@ -103,6 +103,7 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 				fillInLANMessage( &reply );
 				reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 				strlcpy(reply.GameInfo.options, gameOpts.str(), ARRAY_SIZE(reply.GameInfo.options));
+				hypersonicTagHostVersion(&reply);	// Hypersonic @feature (D-318)
 				// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
 				CopyWcharToWindowsWideChar(reply.GameInfo.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameInfo.gameName) - 1);
 				reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
@@ -172,6 +173,7 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 			Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
 			game->setGameInProgress(msg->GameInfo.inProgress);
 			game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
+			game->setHypersonicOtherVersion(hypersonicHostVersionDiffers(msg, game->getHypersonicOtherVersion()));	// Hypersonic @feature (D-318)
 			game->setLastHeard(timeGetTime());
 			if (!success)
 			{
@@ -198,6 +200,7 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 		Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
 		game->setGameInProgress(msg->GameInfo.inProgress);
 		game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
+		game->setHypersonicOtherVersion(hypersonicHostVersionDiffers(msg, game->getHypersonicOtherVersion()));	// Hypersonic @feature (D-318)
 		game->setLastHeard(timeGetTime());
 		if (!success)
 		{
@@ -267,6 +270,7 @@ void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
 			reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 
 			strlcpy(reply.GameInfo.options,gameOpts.str(), ARRAY_SIZE(reply.GameInfo.options));
+			hypersonicTagHostVersion(&reply);	// Hypersonic @feature (D-318)
 			// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
 			CopyWcharToWindowsWideChar(reply.GameInfo.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameInfo.gameName) - 1);
 			reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
@@ -377,8 +381,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 #if defined(RTS_DEBUG)
 			if (TheGlobalData->m_netMinPlayers > 0) {
 #endif
-// TheSuperHackers @todo Enable CRC checks!
-#if !RTS_ZEROHOUR
+// Hypersonic @feature (D-318) enabled for Zero Hour too: with the mod the CRCs hold the engine build, the INI files and
+// the scripts (GlobalData::generateExeCRC, D-134)
 			if (msg->GameToJoin.iniCRC != TheGlobalData->m_iniCRC ||
 					msg->GameToJoin.exeCRC != TheGlobalData->m_exeCRC)
 			{
@@ -391,7 +395,6 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 				reply.GameNotJoined.playerIP = senderIP;
 				canJoin = false;
 			}
-#endif
 #if defined(RTS_DEBUG)
 			}
 #endif

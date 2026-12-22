@@ -116,6 +116,10 @@ public:
 		m_LANSlot[who].setIP(IP);
 	}
 
+	// Hypersonic @feature (D-318) the host runs another version of the game (hypersonicHostVersionDiffers)
+	void setHypersonicOtherVersion( Bool otherVersion ) { m_hypersonicOtherVersion = otherVersion; }
+	Bool getHypersonicOtherVersion() const { return m_hypersonicOtherVersion; }
+
 	/// set whether or not this is a direct connect game or not.
 	void setIsDirectConnect(Bool isDirectConnect)
 	{
@@ -170,6 +174,7 @@ private:
 	LANGameInfo *m_next;																///< Pointer for linked list
 	UnsignedInt m_lastHeard;														///< The last time we heard from this game (for timeout purposes)
 	UnicodeString m_gameName;														///< Game name.  @todo: are game names based off of host player names?
+	Bool m_hypersonicOtherVersion;	///< Hypersonic @feature (D-318) the host runs another version
 	Bool m_isDirectConnect;															///< Is this game a direct connect game, or a LAN game?
 };
 

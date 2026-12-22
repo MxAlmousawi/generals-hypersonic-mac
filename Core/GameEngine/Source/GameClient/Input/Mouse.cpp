@@ -527,6 +527,8 @@ Mouse::Mouse()
 	m_isTooltipEmpty = TRUE;
 
 	m_cursorTextDisplayString = nullptr;
+	m_hypersonicWarningDisplayString = nullptr;	// Hypersonic @feature (D-320)
+	m_hypersonicWarningTime = 0;
 	m_cursorTextColor.red   = 255;
 	m_cursorTextColor.green = 255;
 	m_cursorTextColor.blue  = 255;
@@ -566,6 +568,11 @@ Mouse::~Mouse()
 	if( m_cursorTextDisplayString )
 		TheDisplayStringManager->freeDisplayString( m_cursorTextDisplayString );
 	m_cursorTextDisplayString = nullptr;
+
+	// Hypersonic @feature (D-320)
+	if( m_hypersonicWarningDisplayString )
+		TheDisplayStringManager->freeDisplayString( m_hypersonicWarningDisplayString );
+	m_hypersonicWarningDisplayString = nullptr;
 
 }
 
@@ -1172,6 +1179,10 @@ void Mouse::drawTooltip()
 		return;
 	}
 
+	// Hypersonic @feature (D-320) a strike warning ("Too close") takes the tooltip's place while it is shown
+	if( drawHypersonicCursorWarning() )
+		return;
+
 	/// @todo: Still need to put in display logic so it puts the tool tips in a visible position on the edge of the screen
 	if( m_displayTooltip && TheDisplay && m_tooltipDisplayString && (m_tooltipDisplayString->getTextLength() > 0) && !m_isTooltipEmpty)
 	{
@@ -1226,6 +1237,76 @@ void Mouse::drawTooltip()
 	}
 
 
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hypersonic @feature (Generals Hypersonic D-320): a short warning next to the cursor, such as "Too close"
+// while a strike is aimed inside its minimum range. CommandTranslator sets it on every mouse-over hint
+// (each client frame) and clears it on any other hint; it shows at once (no tooltip delay) in the stock
+// tooltip's font, colours, box and place, and lapses by itself when no hint renewed it for a moment (the
+// cursor over the control bar, targeting ended). Client drawing only.
+// ------------------------------------------------------------------------------------------------
+static const UnsignedInt HYPERSONIC_WARNING_LAPSE_MS = 250;
+
+void Mouse::setHypersonicCursorWarning( const UnicodeString& text )
+{
+	if( text.isEmpty() )
+	{
+		m_hypersonicWarningTime = 0;
+		return;
+	}
+	if( m_tooltipDisplayString == nullptr || TheDisplayStringManager == nullptr )
+		return;
+	if( m_hypersonicWarningDisplayString == nullptr )
+	{
+		m_hypersonicWarningDisplayString = TheDisplayStringManager->newDisplayString();
+		if( m_hypersonicWarningDisplayString == nullptr )
+			return;
+	}
+	// the tooltip string is remade on a resolution change: follow its font
+	if( m_hypersonicWarningDisplayString->getFont() != m_tooltipDisplayString->getFont() )
+		m_hypersonicWarningDisplayString->setFont( m_tooltipDisplayString->getFont() );
+	if( text.compare( m_hypersonicWarningDisplayString->getText() ) )
+		m_hypersonicWarningDisplayString->setText( text );
+	m_hypersonicWarningTime = timeGetTime();
+	if( m_hypersonicWarningTime == 0 )
+		m_hypersonicWarningTime = 1;
+}
+
+Bool Mouse::drawHypersonicCursorWarning()
+{
+	if( m_hypersonicWarningTime == 0 || m_hypersonicWarningDisplayString == nullptr || TheDisplay == nullptr )
+		return FALSE;
+	if( timeGetTime() - m_hypersonicWarningTime > HYPERSONIC_WARNING_LAPSE_MS )
+	{
+		m_hypersonicWarningTime = 0;
+		return FALSE;
+	}
+
+	// as drawTooltip: right of the cursor, flipped at the screen edges; stock INI tooltip colours, no fill animation
+	Int width, height;
+	m_hypersonicWarningDisplayString->getSize( &width, &height );
+	Int xPos = m_currMouse.pos.x + 20;
+	Int yPos = m_currMouse.pos.y;
+	if( xPos + width + 4 > m_maxX )
+		xPos -= 20 + width;
+	if( yPos + height + 4 > m_maxY )
+		yPos -= height;
+
+	TheDisplay->drawFillRect( xPos, yPos, width + 2, height + 2,
+		GameMakeColor( m_tooltipColorBackground.red, m_tooltipColorBackground.green, m_tooltipColorBackground.blue, m_tooltipColorBackground.alpha ) );
+	TheDisplay->drawOpenRect( xPos, yPos, width + 2, height + 2, 1.0f,
+		GameMakeColor( m_tooltipColorBorder.red, m_tooltipColorBorder.green, m_tooltipColorBorder.blue, m_tooltipColorBorder.alpha ) );
+	IRegion2D clipRegion;
+	clipRegion.lo.x = xPos + 2;
+	clipRegion.lo.y = yPos + 1;
+	clipRegion.hi.x = xPos + 2 + width;
+	clipRegion.hi.y = yPos + 1 + height;
+	m_hypersonicWarningDisplayString->setClipRegion( &clipRegion );
+	m_hypersonicWarningDisplayString->draw( xPos + 2, yPos + 1,
+		GameMakeColor( m_tooltipColorText.red, m_tooltipColorText.green, m_tooltipColorText.blue, m_tooltipColorText.alpha ),
+		GameMakeColor( m_tooltipColorShadow.red, m_tooltipColorShadow.green, m_tooltipColorShadow.blue, m_tooltipColorShadow.alpha ) );
+	return TRUE;
 }
 
 // ------------------------------------------------------------------------------------------------

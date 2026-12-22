@@ -264,6 +264,8 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "ClusterWeapon",					INI::parseAsciiString,									nullptr,							offsetof(WeaponTemplate, m_clusterWeaponName) },
 	// Hypersonic @feature (Generals Hypersonic D-055) the projectile is never diverted by countermeasure flares
 	{ "IgnoresCountermeasures",	INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_ignoresCountermeasures) },
+	// Hypersonic @feature (Generals Hypersonic D-316) flares divert this percentage of its missiles instead of the target's EvasionRate
+	{ "CountermeasuresEvasionRate",	INI::parsePercentToReal,							nullptr,							offsetof(WeaponTemplate, m_countermeasuresEvasionRate) },
 	// Hypersonic @feature (Generals Hypersonic D-060) the detonation FX scales with the blast's damage
 	{ "ScaleDetonationFX",				INI::parseBool,											nullptr,							offsetof(WeaponTemplate, m_scaleDetonationFX) },
 	// Hypersonic @feature (Generals Hypersonic D-148) the FX play at the target point, not at the firing object
@@ -390,6 +392,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(nullptr)
 	m_clusterWeaponName.clear();
 	m_clusterWeapon									= nullptr;
 	m_ignoresCountermeasures				= FALSE;
+	m_countermeasuresEvasionRate		= -1.0f;
 	m_scaleDetonationFX							= FALSE;
 	m_fxScale												= 1.0f;
 	m_fxAtTarget										= FALSE;
@@ -1756,7 +1759,8 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			{
 				//This function will determine now whether or not the fired projectile will be diverted to
 				//an available decoy flare.
-				victimObj->reportMissileForCountermeasures( projectile );
+				// Hypersonic @feature (D-316): CountermeasuresEvasionRate replaces the target's EvasionRate (same single random roll)
+				victimObj->reportMissileForCountermeasures( projectile, m_countermeasuresEvasionRate );
 			}
 
 		}
