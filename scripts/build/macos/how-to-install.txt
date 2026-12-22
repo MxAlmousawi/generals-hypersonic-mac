@@ -1,0 +1,25 @@
+GENERALS HYPERSONIC FOR MAC (early test version)
+
+You need: a Mac with an Apple chip (M1 or newer), macOS 15 or newer, and your own copy of
+Command & Conquer Generals and Zero Hour.
+
+1. Drag "Generals Hypersonic" into your Applications folder and open it.
+2. The first time, the Mac blocks it. Press Done, then open System Settings > Privacy & Security,
+   scroll down and press "Open Anyway".
+3. If the Mac asks for access to a folder, press Allow: the mod is looking for your game.
+4. If it can't find the game, a window asks for the folder. You only choose it once.
+
+If you use Generals Online for Mac, the mod finds that copy of the game by itself.
+Skirmish and campaign only: no online play with Windows yet.
+
+Trackpad: tap or press once on a button. Two fingers scroll = zoom, two fingers click = right click
+(System Settings > Trackpad > Secondary click).
+Another mod or control bar in the same game folder can clash with Hypersonic.
+If your game is in iCloud, download both game folders completely first.
+
+If the game closes or something is wrong, send this file:
+Home folder > Library > Application Support > Generals Hypersonic > last_start.txt
+(In Finder: Go > Go to Folder, paste ~/Library/Application Support/Generals Hypersonic)
+After a crash in a match, also the newest GeneralsHypersonic file in ~/Library/Logs/DiagnosticReports
+
+To choose another game folder, delete game_folders.txt in the same place.

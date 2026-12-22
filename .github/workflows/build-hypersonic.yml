@@ -353,13 +353,25 @@ jobs:
             done < <(otool -l "$f" | awk '/cmd LC_(LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD)_DYLIB/ {getline; getline; sub(/^ *name /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}')
           done < <(find "$APP" -type f -print0)
           [ "$missing" = "0" ]
-          # start without game data: dyld must load everything; the game then stops for the missing data
+          # D-329: the start script finds the game folders by itself (bash 3.2, made-up homes), also through the app
+          /bin/bash scripts/build/macos/test-find-game-files.sh
+          GO="/tmp/findhome/Documents/Generals Online"
+          mkdir -p "$GO/Zero Hour" "$GO/Generals"; touch "$GO/Zero Hour/INIZH.big" "$GO/Generals/INI.big"
+          SAGE_PATCH_DISABLED=1 HOME=/tmp/findhome perl -e 'alarm 60; exec @ARGV' "$APP/Contents/MacOS/run.sh" -win -headless > logs/find_start.log 2>&1 || true
+          head -20 logs/find_start.log
+          grep -F "Hypersonic: Zero Hour folder: $GO/Zero Hour" logs/find_start.log
+          grep -F "Hypersonic: Generals folder: $GO/Generals" logs/find_start.log
+          # start without game data: dyld must load everything; the game then stops for the missing data. The binary is
+          # started directly, because run.sh does not start it without the game files (D-329)
           mkdir -p /tmp/nodata
           set +e
           # SAGE_PATCH_DISABLED: GitHub's Mac runners have SIP off, so run.sh's DYLD_INSERT_LIBRARIES would also reach
           # the system grep in its pipe (arm64e) and abort it; on a normal Mac SIP strips it for system tools
-          SAGE_PATCH_DISABLED=1 CNC_GENERALS_ZH_PATH=/tmp/nodata CNC_GENERALS_PATH=/tmp/nodata HOME=/tmp/nodatahome \
-            perl -e 'alarm 60; exec @ARGV' "$APP/Contents/MacOS/run.sh" -win -headless > logs/nodata_start.log 2>&1
+          BIN="$APP/Contents/Resources/bin"; MOD_ARGS=()
+          [ -f "$BIN/Hypersonic.big" ] && MOD_ARGS=(-mod "$BIN/Hypersonic.big")
+          (cd /tmp/nodata && CNC_GENERALS_ZH_PATH=/tmp/nodata CNC_GENERALS_PATH=/tmp/nodata CNC_GENERALS_INSTALLPATH=/tmp/nodata \
+            HOME=/tmp/nodatahome perl -e 'alarm 60; exec @ARGV' /usr/bin/env "DYLD_LIBRARY_PATH=$LIB:$BIN" \
+            "$BIN/GeneralsHypersonic" ${MOD_ARGS[@]+"${MOD_ARGS[@]}"} -win -headless) > logs/nodata_start.log 2>&1
           status=$?
           set -e
           echo "exit status $status"; tail -40 logs/nodata_start.log

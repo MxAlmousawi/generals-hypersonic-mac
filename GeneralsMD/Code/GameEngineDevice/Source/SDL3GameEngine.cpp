@@ -556,6 +556,10 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 				m_IsActive = true;
+				// Hypersonic @bugfix (D-329) as WinMain does: no key stays held over a switch to another program (Cmd+Tab).
+				if (TheKeyboard) {
+					TheKeyboard->resetKeys();
+				}
 				if (TheAudio) {
 					TheAudio->unmuteAudio(AudioManager::MuteAudioReason_WindowFocus);
 				}
@@ -567,6 +571,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
+				if (TheKeyboard) {
+					TheKeyboard->resetKeys();
+				}
 				if (TheAudio && !TheAudio->getAudioSettings()->m_playAudioInBackground) {
 					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
 				}

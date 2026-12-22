@@ -199,6 +199,15 @@ void SDL3Keyboard::addSDLEvent(SDL_Event *event)
 		return;
 	}
 	
+	// Hypersonic @feature (D-329) Esc and the modifiers go to last_start.txt; no other key is written
+	static Int s_loggedKeys = 0;
+	const SDL_Scancode scancode = event->key.scancode;
+	if ((scancode == SDL_SCANCODE_ESCAPE || (scancode >= SDL_SCANCODE_LCTRL && scancode <= SDL_SCANCODE_RGUI)) && s_loggedKeys < 300) {
+		++s_loggedKeys;
+		fprintf(stderr, "[INPUT] %llu ms key %s %s modifiers 0x%x\n", (unsigned long long)(event->key.timestamp / 1000000),
+			SDL_GetScancodeName(scancode), event->key.down ? "down" : "up", (unsigned)event->key.mod);
+	}
+
 	// Copy entire event to buffer
 	m_eventBuffer[m_nextFreeIndex] = *event;
 	

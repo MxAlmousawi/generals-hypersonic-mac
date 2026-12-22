@@ -248,6 +248,18 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.strategy-games</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Hypersonic looks for your Generals and Zero Hour folders here.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Hypersonic looks for your Generals and Zero Hour folders here.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Hypersonic looks for your Generals and Zero Hour folders here.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Hypersonic looks for your Generals and Zero Hour folders here.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Hypersonic finds and joins games on your local network.</string>
 </dict>
 </plist>
 PLIST
@@ -447,31 +459,26 @@ if [[ -f "${RESOURCES_DIR}/MoltenVK_icd.json" ]]; then
     export VK_DRIVER_FILES="${RESOURCES_DIR}/MoltenVK_icd.json"
 fi
 
-# GeneralsX @bugfix BenderAI 01/04/2026 Select default Zero Hour asset path by .big presence, with GeneralsMD fallback.
-# Default asset paths matching the standard macOS deploy layout (allow user override)
-# GeneralsX @bugfix felipebraz 12/07/2026 Default CNC_GENERALS_PATH to ~/GeneralsX/Generals if empty (Issue #205)
-if [[ -z "${CNC_GENERALS_PATH:-}" ]]; then
-    if [[ -d "${HOME}/GeneralsX/Generals" && -n "$(compgen -G "${HOME}/GeneralsX/Generals/*.big" 2>/dev/null)" ]]; then
-        export CNC_GENERALS_PATH="${HOME}/GeneralsX/Generals"
-    elif [[ -d "${HOME}/GeneralsX/data/Generals" && -n "$(compgen -G "${HOME}/GeneralsX/data/Generals/*.big" 2>/dev/null)" ]]; then
-        export CNC_GENERALS_PATH="${HOME}/GeneralsX/data/Generals"
-    else
-        export CNC_GENERALS_PATH="${HOME}/GeneralsX/Generals"
-    fi
+# Hypersonic @feature (D-329) find the player's game folders by itself, or ask for them in a window. Replaces GeneralsX's
+# fixed ~/GeneralsX paths (still the first place that is searched). System tools must not get the app's libraries.
+HYP_LOG_DIR="${HOME}/Library/Application Support/Generals Hypersonic"
+HYP_LOG="${HYP_LOG_DIR}/last_start.txt"
+mkdir -p "${HYP_LOG_DIR}"
+for _arg in "$@"; do
+    [[ "${_arg}" == "-headless" ]] && export HYPERSONIC_NO_DIALOG=1
+done
+_dyld_path="${DYLD_LIBRARY_PATH:-}"; _dyld_insert="${DYLD_INSERT_LIBRARIES:-}"
+unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+{ date; sw_vers 2>/dev/null; uname -m; cat "${RESOURCES_DIR}/mod_version.txt" 2>/dev/null; } > "${HYP_LOG}" 2>/dev/null
+source "${RESOURCES_DIR}/find-game-files.sh"
+if ! hyp_find_game_files >> "${HYP_LOG}"; then
+    tail -n 2 "${HYP_LOG}"
+    echo "Hypersonic: the game folders were not found"
+    exit 1
 fi
-if [[ -z "${CNC_GENERALS_ZH_PATH:-}" ]]; then
-    if [[ -d "${HOME}/GeneralsX/GeneralsZH" && -n "$(compgen -G "${HOME}/GeneralsX/GeneralsZH/*.big" 2>/dev/null)" ]]; then
-        export CNC_GENERALS_ZH_PATH="${HOME}/GeneralsX/GeneralsZH"
-    elif [[ -d "${HOME}/GeneralsX/GeneralsMD" && -n "$(compgen -G "${HOME}/GeneralsX/GeneralsMD/*.big" 2>/dev/null)" ]]; then
-        export CNC_GENERALS_ZH_PATH="${HOME}/GeneralsX/GeneralsMD"
-    elif [[ -d "${HOME}/GeneralsX/data/GeneralsZH" && -n "$(compgen -G "${HOME}/GeneralsX/data/GeneralsZH/*.big" 2>/dev/null)" ]]; then
-        export CNC_GENERALS_ZH_PATH="${HOME}/GeneralsX/data/GeneralsZH"
-    elif [[ -d "${HOME}/GeneralsX/GeneralsZH" ]]; then
-        export CNC_GENERALS_ZH_PATH="${HOME}/GeneralsX/GeneralsZH"
-    else
-        export CNC_GENERALS_ZH_PATH="${HOME}/GeneralsX/GeneralsMD"
-    fi
-fi
+tail -n 2 "${HYP_LOG}"
+export DYLD_LIBRARY_PATH="${_dyld_path}"
+[[ -n "${_dyld_insert}" ]] && export DYLD_INSERT_LIBRARIES="${_dyld_insert}"
 
 # Backward compatibility for existing runtime readers
 if [[ -z "${CNC_GENERALS_INSTALLPATH:-}" ]]; then
@@ -516,10 +523,19 @@ if [[ "${_has_mod}" == "0" && -f "${_mod_big}" ]]; then
     MOD_ARGS=(-mod "${_mod_big}")
 fi
 
-"${BIN_DIR}/GeneralsHypersonic" "${MOD_ARGS[@]}" "$@" 2>&1 | grep --line-buffered -v "Unimplemented render state D3DRS_PATCHSEGMENTS" | grep --line-buffered -v "No accelerated colorspace conversion"
-exit ${PIPESTATUS[0]}
+_started=${SECONDS}
+"${BIN_DIR}/GeneralsHypersonic" "${MOD_ARGS[@]}" "$@" 2>&1 | grep --line-buffered -v "Unimplemented render state D3DRS_PATCHSEGMENTS" | grep --line-buffered -v "No accelerated colorspace conversion" | tee -a "${HYP_LOG}"
+_status=${PIPESTATUS[0]}
+# Hypersonic @feature (D-329) never close without a word: a start that ends with an error within 30 s shows where the log is
+if [[ "${_status}" != "0" && "${HYPERSONIC_NO_DIALOG:-0}" != "1" && "${SECONDS}" -lt "$((_started + 30))" ]]; then
+    unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+    _answer="$(/usr/bin/osascript -e 'activate' -e 'button returned of (display dialog "The game closed right after starting. Please send the file last_start.txt to the mod developer." with title "Generals Hypersonic" buttons {"Close", "Show File"} default button "Show File")' 2>/dev/null)"
+    [[ "${_answer}" == "Show File" ]] && /usr/bin/open -R "${HYP_LOG}"
+fi
+exit "${_status}"
 WRAPPER
 chmod +x "${MACOS_DIR}/run.sh"
+cp "${SCRIPT_DIR}/find-game-files.sh" "${RESOURCES_DIR}/find-game-files.sh"
 
 
 # GeneralsX @bugfix Meeseeks 07/12/2026 Ad-hoc sign bundled dylibs, inner Mach-O binary, and .app bundle (Issue #486).
@@ -553,7 +569,8 @@ chmod +x "${STAGE_DIR}/run.sh"
 echo ""
 echo "Creating ${OUTPUT_ZIP}..."
 rm -f "${OUTPUT_ZIP}"
-(cd "${STAGE_DIR}" && zip -y -r "${OUTPUT_ZIP}" "${APP_DIR_NAME}")
+cp "${SCRIPT_DIR}/how-to-install.txt" "${STAGE_DIR}/How to install.txt"
+(cd "${STAGE_DIR}" && zip -y -r "${OUTPUT_ZIP}" "${APP_DIR_NAME}" "How to install.txt")
 
 echo ""
 echo "Bundle complete: ${OUTPUT_ZIP}"

@@ -576,6 +576,9 @@ void SDL3Mouse::setVisibility(Bool visible)
  */
 void SDL3Mouse::loseFocus()
 {
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Block cursor capture while unfocused, as Win32Mouse does; without this a pointer
+	// entering the background window re-captured the cursor and edge-scrolled the camera.
+	Mouse::loseFocus();
 	m_LostFocus = true;           // GeneralsX @bugfix felipebraz 18/02/2026 Set focus flag
 	releaseCapture();
 }
@@ -585,6 +588,8 @@ void SDL3Mouse::loseFocus()
  */
 void SDL3Mouse::regainFocus()
 {
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Lift the focus block set in loseFocus().
+	Mouse::regainFocus();
 	m_LostFocus = false;          // GeneralsX @bugfix felipebraz 18/02/2026 Clear focus flag
 	// Capture may be re-enabled by game logic
 }
@@ -928,6 +933,14 @@ void SDL3Mouse::addSDLEvent(SDL_Event *event)
 		// GeneralsX @bugfix BenderAI 18/02/2026 Temporarily disable debug logging (Phase 1.8)
 		// fprintf(stderr, "WARNING: SDL3Mouse::addSDLEvent() buffer full (dropped event)\n");
 		return;
+	}
+
+	// Hypersonic @feature (D-329) the first clicks go to last_start.txt, to see what a trackpad really sends
+	static Int s_loggedClicks = 0;
+	if (event->type != SDL_EVENT_MOUSE_MOTION && event->type != SDL_EVENT_MOUSE_WHEEL && s_loggedClicks < 300) {
+		++s_loggedClicks;
+		fprintf(stderr, "[INPUT] %llu ms mouse %u %s button %d clicks %d\n", (unsigned long long)(event->button.timestamp / 1000000),
+			(unsigned)event->button.which, event->button.down ? "down" : "up", (int)event->button.button, (int)event->button.clicks);
 	}
 
 	// Copy entire event to buffer

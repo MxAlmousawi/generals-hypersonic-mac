@@ -677,6 +677,15 @@ void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposit
 		}
 	}
 
+	// Hypersonic @bugfix (D-329) Esc opens the in-game menu whatever modifier is (or seems) held: a modifier whose release
+	// went to another window left Esc dead. No other command uses Esc.
+	if (disp == KEEP_MESSAGE && key == MK_ESC && (systemKeyState & KEY_STATE_DOWN) && !(systemKeyState & KEY_STATE_AUTOREPEAT) &&
+			isMessageUsable(COMMANDUSABLE_GAME))
+	{
+		TheMessageStream->appendMessage(GameMessage::MSG_META_OPTIONS);
+		disp = DESTROY_MESSAGE;
+	}
+
 	if (msg->getType() == GameMessage::MSG_RAW_KEY_DOWN)
   {
 		m_lastKeyDown = key;

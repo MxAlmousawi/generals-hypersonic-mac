@@ -82,6 +82,25 @@
 ///////////////////////////////////////////////////////////////////////////////
 void HideListBox(GameWindow * window);
 
+// comboBoxListOpened / comboBoxListJustOpened ================================
+// Hypersonic @bugfix (D-329) a trackpad double tap is two complete clicks ~0.13 s apart: the first opened the list and
+// the second closed it again at once. The second click of such a pair now leaves the list open.
+//=============================================================================
+static const UnsignedInt COMBO_BOX_DOUBLE_TAP_MSEC = 400;
+static GameWindow *s_openedComboBox = nullptr;
+static UnsignedInt s_openedComboBoxTime = 0;
+
+static void comboBoxListOpened(GameWindow *window)
+{
+	s_openedComboBox = window;
+	s_openedComboBoxTime = timeGetTime();
+}
+
+static Bool comboBoxListJustOpened(const GameWindow *window)
+{
+	return s_openedComboBox == window && timeGetTime() - s_openedComboBoxTime < COMBO_BOX_DOUBLE_TAP_MSEC;
+}
+
 // GadgetComboBoxInput =========================================================
 /** Handle input for Combo box */
 //=============================================================================
@@ -168,6 +187,7 @@ WindowMsgHandledType GadgetComboBoxInput( GameWindow *window, UnsignedInt msg,
 					if(listBox->winIsHidden())
 					{
 						listBox->winHide(FALSE);
+						comboBoxListOpened(window);
 						window->winGetSize(&winSize.x, &winSize.y);
 						WinInstanceData *listInstData = listBox->winGetInstanceData();
 						ListboxData *listData = (ListboxData *)listBox->winGetUserData();
@@ -206,7 +226,7 @@ WindowMsgHandledType GadgetComboBoxInput( GameWindow *window, UnsignedInt msg,
 						listBox->winSetSize(listX , newSize.y);
 					}
 					// if the Listbox was showing, hide it.
-					else
+					else if(!comboBoxListJustOpened(window))
 					{
 						HideListBox(window);
 					}
@@ -650,6 +670,7 @@ WindowMsgHandledType GadgetComboBoxSystem( GameWindow *window, UnsignedInt msg,
 					if(listBox->winIsHidden())
 					{
 						listBox->winHide(FALSE);
+						comboBoxListOpened(window);
 						window->winGetSize(&winSize.x, &winSize.y);
 						WinInstanceData *listInstData = listBox->winGetInstanceData();
 						ListboxData *listData = (ListboxData *)listBox->winGetUserData();
@@ -688,7 +709,7 @@ WindowMsgHandledType GadgetComboBoxSystem( GameWindow *window, UnsignedInt msg,
 						listBox->winSetSize(listX , newSize.y);
 					}
 					// if the Listbox was showing, hide it.
-					else
+					else if(!comboBoxListJustOpened(window))
 					{
 						HideListBox(window);
 					}

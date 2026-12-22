@@ -341,6 +341,26 @@ WindowMsgHandledType ControlBarInput( GameWindow *window, UnsignedInt msg,
 
 }
 void ToggleQuitMenu();
+
+static Bool isWindowOpen( NameKeyType id )
+{
+	GameWindow *win = TheWindowManager->winGetWindowFromId( nullptr, id );
+	return win != nullptr && !win->winIsHidden();
+}
+
+// Hypersonic @bugfix (D-329) a trackpad double tap is two complete clicks ~0.13 s apart: the second one closed the panel
+// that the first one opened. TRUE for the second click of such a pair on the same button while its panel is open.
+static Bool isSecondTap( Int controlID, Bool panelOpen )
+{
+	static Int s_lastControlID = 0;
+	static UnsignedInt s_lastTime = 0;
+	const UnsignedInt now = timeGetTime();
+	const Bool second = panelOpen && controlID == s_lastControlID && now - s_lastTime < 400;
+	s_lastControlID = second ? 0 : controlID;
+	s_lastTime = now;
+	return second;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** System callback for the control bar parent */
 //-------------------------------------------------------------------------------------------------
@@ -391,7 +411,8 @@ WindowMsgHandledType ControlBarSystem( GameWindow *window, UnsignedInt msg,
 			Int controlID = control->winGetWindowId();
 			if( controlID == buttonCommunicator )
 			{
-				ToggleDiplomacy(FALSE);
+				if( !isSecondTap( controlID, isWindowOpen( NAMEKEY("Diplomacy.wnd:Parent") ) ) )
+					ToggleDiplomacy(FALSE);
 			}
 			else if( controlID == beaconPlacementButtonID && TheGameLogic->isInMultiplayerGame() &&
 				ThePlayerList->getLocalPlayer()->isPlayerActive())
@@ -414,6 +435,8 @@ WindowMsgHandledType ControlBarSystem( GameWindow *window, UnsignedInt msg,
 			}
 			else if( controlID == beaconGeneralButtonID)
 			{
+				if( isSecondTap( controlID, isWindowOpen( NAMEKEY("GeneralsExpPoints.wnd:GenExpParent") ) ) )
+					break;
 				HideQuitMenu();
 				TheControlBar->togglePurchaseScience();
 			}
@@ -432,7 +455,8 @@ WindowMsgHandledType ControlBarSystem( GameWindow *window, UnsignedInt msg,
 			}
 			else if( controlID == buttonOptions)
 			{
-				ToggleQuitMenu();
+				if( !isSecondTap( controlID, TheInGameUI->isQuitMenuVisible() ) )
+					ToggleQuitMenu();
 			}
 			else if( controlID == buttonIdleWorker)
 			{

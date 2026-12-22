@@ -2215,7 +2215,14 @@ FontCharsClass::Create_Freetype_Font (const char *font_name)
 	//
 	//	Set the font size (using pixel sizes for simplicity)
 	//
-	error = FT_Set_Pixel_Sizes( FTFace, 0, font_height );
+	// Hypersonic @bugfix (D-329) Windows makes the "Generals" font (Arial) narrower: average width 0.40 x height instead of
+	// Arial's 904/2048. Without it the in-game texts were up to 20% too wide for their boxes.
+	if ( doingGenerals ) {
+		const float narrow = (float)(int)(font_height * 0.40f) / (font_height * (904.0f / 2048.0f));
+		error = FT_Set_Char_Size( FTFace, (FT_F26Dot6)(font_height * 64 * narrow), font_height * 64, 72, 72 );
+	} else {
+		error = FT_Set_Pixel_Sizes( FTFace, 0, font_height );
+	}
 	if ( error != 0 ) {
 		FT_Done_Face( FTFace );
 		FT_Done_FreeType( FTLibrary );
