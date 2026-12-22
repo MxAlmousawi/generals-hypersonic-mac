@@ -35,8 +35,10 @@ jobs:
           unzip -q "GeneralsHypersonic-$TAG.zip" -d app
           C="app/Generals Hypersonic.app/Contents"
           ls app; cat "$C/Resources/mod_version.txt"
-          test -x "$C/MacOS/run.sh"
-          grep -F 'exec "${BIN_DIR}/GeneralsHypersonic"' "$C/MacOS/run.sh"
+          # D-330: a real program starts the app; run.sh is a link to it
+          test "$(readlink "$C/MacOS/run.sh")" = "Generals Hypersonic"
+          file "$C/MacOS/Generals Hypersonic" | grep "Mach-O 64-bit arm64"
+          test -s "$C/Resources/start.sh"
           grep -c "second press ignored" "$C/Resources/bin/GeneralsHypersonic"
           test -s "$C/Resources/bin/Hypersonic.big"
           sha256sum "GeneralsHypersonic-$TAG.zip"

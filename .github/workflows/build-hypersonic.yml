@@ -337,7 +337,7 @@ jobs:
             echo "mod inside: $(cat "$APP/Contents/Resources/mod_version.txt" 2>/dev/null)"
           fi
           # every library a Mach-O file in the app loads (LC_LOAD_DYLIB and friends, not its own id) must be a
-          # system library or inside the app: run.sh puts Resources/lib and Resources/bin on DYLD_LIBRARY_PATH, so
+          # system library or inside the app: start.sh puts Resources/lib and Resources/bin on DYLD_LIBRARY_PATH, so
           # dyld finds each one there by its file name, also when it was linked with a Homebrew path
           exec > >(tee logs/check_app.log) 2>&1
           missing=0
@@ -363,7 +363,7 @@ jobs:
           grep -F "Hypersonic: Zero Hour folder: $GO/Zero Hour" logs/find_start.log
           grep -F "Hypersonic: Generals folder: $GO/Generals" logs/find_start.log
           # start without game data: dyld must load everything; the game then stops for the missing data. The binary is
-          # started directly, because run.sh does not start it without the game files (D-329)
+          # started directly, because start.sh does not start it without the game files (D-329)
           mkdir -p /tmp/nodata
           set +e
           # SAGE_PATCH_DISABLED: GitHub's Mac runners have SIP off, so run.sh's DYLD_INSERT_LIBRARIES would also reach

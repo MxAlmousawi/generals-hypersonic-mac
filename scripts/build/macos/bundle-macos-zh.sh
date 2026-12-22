@@ -239,7 +239,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleExecutable</key>
-    <string>run.sh</string>
+    <string>Generals Hypersonic</string>
     <key>CFBundleIconFile</key>
     <string>hypersonic-zh_icon.png</string>
     <key>CFBundlePackageType</key>
@@ -421,143 +421,12 @@ fi
 
 # App launcher wrapper
 echo "  + App launcher"
-cat > "${MACOS_DIR}/run.sh" << 'WRAPPER'
-#!/bin/bash
-# GeneralsX @feature Copilot 19/03/2026 - App launcher with bundled runtime + default asset paths
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONTENTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-RESOURCES_DIR="${CONTENTS_DIR}/Resources"
-BIN_DIR="${RESOURCES_DIR}/bin"
-LIB_DIR="${RESOURCES_DIR}/lib"
-
-export DYLD_LIBRARY_PATH="${LIB_DIR}:${BIN_DIR}:${DYLD_LIBRARY_PATH:-}"
-
-# SagePatch (optional QoL: F11 screenshot, Scroll Lock cursor lock, Ctrl+PgUp/Dn
-# brightness, Ctrl+1..5 window snap). Only loaded when the bundled dylib is
-# present and SAGE_PATCH_DISABLED is not set. Also seeds the engine INI loader
-# via Resources/Data/INI/GameData/SagePatch.ini.
-if [[ -f "${LIB_DIR}/libsage_patch.dylib" && "${SAGE_PATCH_DISABLED:-0}" != "1" ]]; then
-    if [[ -n "${DYLD_INSERT_LIBRARIES:-}" ]]; then
-        export DYLD_INSERT_LIBRARIES="${LIB_DIR}/libsage_patch.dylib:${DYLD_INSERT_LIBRARIES}"
-    else
-        export DYLD_INSERT_LIBRARIES="${LIB_DIR}/libsage_patch.dylib"
-    fi
-fi
-
-# GeneralsX @bugfix fbraz3 20/03/2026 DXVK requires this env var on non-Win32; SDL3 matches game windowing layer
-export DXVK_WSI_DRIVER="SDL3"
-
-# DXVK HUD: kept opt-in. MoltenVK on macOS 26 cannot compile DXVK's HUD
-# pipeline shader (gl_DrawID / SPIR-V DrawIndex has no MSL equivalent yet).
-# Defaulting it on causes the swap chain blit pipeline to fail. Users wanting
-# an FPS overlay set DXVK_HUD=fps themselves.
-export DXVK_HUD="${DXVK_HUD:-0}"
-
-if [[ -f "${RESOURCES_DIR}/MoltenVK_icd.json" ]]; then
-    export VK_ICD_FILENAMES="${RESOURCES_DIR}/MoltenVK_icd.json"
-    # GeneralsX @bugfix fbraz3 20/03/2026 Vulkan Loader 1.3.236+ uses VK_DRIVER_FILES; keep VK_ICD_FILENAMES for older loaders
-    export VK_DRIVER_FILES="${RESOURCES_DIR}/MoltenVK_icd.json"
-fi
-
-# Hypersonic @feature (D-329) find the player's game folders by itself, or ask for them in a window. Replaces GeneralsX's
-# fixed ~/GeneralsX paths (still the first place that is searched). System tools must not get the app's libraries.
-HYP_LOG_DIR="${HOME}/Library/Application Support/Generals Hypersonic"
-HYP_LOG="${HYP_LOG_DIR}/last_start.txt"
-mkdir -p "${HYP_LOG_DIR}"
-for _arg in "$@"; do
-    [[ "${_arg}" == "-headless" ]] && export HYPERSONIC_NO_DIALOG=1
-done
-_dyld_path="${DYLD_LIBRARY_PATH:-}"; _dyld_insert="${DYLD_INSERT_LIBRARIES:-}"
-unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
-{ date; sw_vers 2>/dev/null; uname -m; cat "${RESOURCES_DIR}/mod_version.txt" 2>/dev/null; } > "${HYP_LOG}" 2>/dev/null
-source "${RESOURCES_DIR}/find-game-files.sh"
-if ! hyp_find_game_files >> "${HYP_LOG}"; then
-    tail -n 2 "${HYP_LOG}"
-    echo "Hypersonic: the game folders were not found"
-    exit 1
-fi
-tail -n 2 "${HYP_LOG}"
-export DYLD_LIBRARY_PATH="${_dyld_path}"
-[[ -n "${_dyld_insert}" ]] && export DYLD_INSERT_LIBRARIES="${_dyld_insert}"
-
-# Backward compatibility for existing runtime readers
-if [[ -z "${CNC_GENERALS_INSTALLPATH:-}" ]]; then
-    export CNC_GENERALS_INSTALLPATH="${CNC_GENERALS_PATH}"
-fi
-
-if [[ -f "${RESOURCES_DIR}/dxvk.conf" ]]; then
-    export DXVK_CONFIG_FILE="${RESOURCES_DIR}/dxvk.conf"
-fi
-
-# GeneralsX @bugfix Copilot 24/03/2026 Set bundled Fontconfig config path to avoid "Cannot load default config file: (null)" on macOS.
-if [[ -f "${RESOURCES_DIR}/fontconfig/fonts.conf" ]]; then
-    export FONTCONFIG_FILE="${RESOURCES_DIR}/fontconfig/fonts.conf"
-    export FONTCONFIG_PATH="${RESOURCES_DIR}/fontconfig"
-fi
-
-# GeneralsX @bugfix felipebraz 26/09/2026 Export GX_BUNDLE_FONTS so engine resolves staged fonts when CWD changes to asset root.
-if [[ -d "${RESOURCES_DIR}/fonts" ]]; then
-    export GX_BUNDLE_FONTS="${RESOURCES_DIR}/fonts"
-fi
-
-# Run from the detected Zero Hour asset root when available.
-if [[ -d "${CNC_GENERALS_ZH_PATH}" ]]; then
-    cd "${CNC_GENERALS_ZH_PATH}"
-
-    # Hypersonic @feature (D-310, D-134) nothing is copied into the Zero Hour folder: GeneralsX's generalsx.big stays
-    # in the app next to the binary and the engine mounts it from there.
-
-    # SagePatch INI override: the engine now auto-creates SagePatch.ini with
-    # defaults in the user data directory on first run.
-fi
-
-# Hypersonic @feature (D-310) load the mod from the app with -mod (an absolute path), unless the command line names
-# one; HYPERSONIC_BIG=/path/to/Hypersonic.big tries another build of the mod without a new app.
-MOD_ARGS=()
-_has_mod=0
-for _arg in "$@"; do
-    [[ "${_arg}" == "-mod" ]] && _has_mod=1
-done
-_mod_big="${HYPERSONIC_BIG:-${BIN_DIR}/Hypersonic.big}"
-if [[ "${_has_mod}" == "0" && -f "${_mod_big}" ]]; then
-    MOD_ARGS=(-mod "${_mod_big}")
-fi
-
-# Hypersonic @bugfix (D-329) the game must be the very process macOS started for this app (exec, no pipe): as a child of
-# this script it is a second program that macOS may never make the active one (no Esc, no game cursors). After exec this
-# script is gone, so two helpers watch the game's process ($$ stays its number). They are started from a passing shell, so they are
-# not the game's children, and they must not get the app's libraries.
-if [[ "${HYPERSONIC_NO_DIALOG:-0}" != "1" ]]; then
-    # never close without a word: a start that ends with an error within 30 s shows where the log is
-    ( (
-        unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
-        _n=0
-        while kill -0 $$ 2>/dev/null; do
-            [[ "${_n}" -ge 30 ]] && exit 0
-            sleep 1; _n=$((_n + 1))
-        done
-        sleep 1
-        grep -q "Exiting with code 0" "${HYP_LOG}" && exit 0
-        _answer="$(/usr/bin/osascript -e 'activate' -e 'button returned of (display dialog "The game closed right after starting. Please send the file last_start.txt to the mod developer." with title "Generals Hypersonic" buttons {"Close", "Show File"} default button "Show File")' 2>/dev/null)"
-        [[ "${_answer}" == "Show File" ]] && /usr/bin/open -R "${HYP_LOG}"
-    ) < /dev/null > /dev/null 2>&1 & )
-    # which program does macOS see as the active one while the game runs?
-    ( (
-        unset DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
-        for _t in 20 60 180; do
-            for ((_n = 0; _n < _t; _n++)); do
-                sleep 1
-                kill -0 $$ 2>/dev/null || exit 0
-            done
-            { echo "[FRONT] the game is process $$, in front is:"; /usr/bin/lsappinfo info "$(/usr/bin/lsappinfo front)" | head -6; } >> "${HYP_LOG}" 2>&1
-        done
-    ) < /dev/null > /dev/null 2>&1 & )
-fi
-exec "${BIN_DIR}/GeneralsHypersonic" "${MOD_ARGS[@]}" "$@" > >(
-    grep --line-buffered -v -e "Unimplemented render state D3DRS_PATCHSEGMENTS" -e "No accelerated colorspace conversion" | tee -a "${HYP_LOG}"
-) 2>&1
-WRAPPER
-chmod +x "${MACOS_DIR}/run.sh"
+# Hypersonic @bugfix (D-330) macOS gives folder permissions to programs, not to scripts, so the app's main program is a small
+# real one (launcher.c); it runs Resources/start.sh and then becomes the game. run.sh stays as another name for it, for
+# Terminal.
+clang -Os -Wall -Wextra -arch arm64 -mmacosx-version-min=15.0 -o "${MACOS_DIR}/${APP_NAME}" "${SCRIPT_DIR}/launcher.c"
+ln -s "${APP_NAME}" "${MACOS_DIR}/run.sh"
+cp "${SCRIPT_DIR}/start.sh" "${RESOURCES_DIR}/start.sh"
 cp "${SCRIPT_DIR}/find-game-files.sh" "${RESOURCES_DIR}/find-game-files.sh"
 
 
