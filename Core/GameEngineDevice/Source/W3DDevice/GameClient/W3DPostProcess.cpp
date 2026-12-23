@@ -561,6 +561,14 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILENABLE, FALSE);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE, 0xF);
 
+	// Hypersonic @bugfix The last drawn model can leave its scrolling texture matrix on (fountain water). The Metal
+	// shader applies it to this quad too: the whole picture moved and its last row became vertical streaks.
+	for (int stage = 0; stage < 2; ++stage)
+	{
+		pDev->SetTextureStageState(stage, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | stage);
+		pDev->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	}
+
 	if (pixelShader)
 		pDev->SetPixelShader(pixelShader);
 	else
@@ -609,6 +617,9 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	for (int stage = 0; stage < 4; ++stage)
 	{
 		pDev->SetTexture(stage, tex);
+		// Hypersonic @bugfix See renderQuad: no leftover texture matrix on this quad.
+		pDev->SetTextureStageState(stage, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | stage);
+		pDev->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
