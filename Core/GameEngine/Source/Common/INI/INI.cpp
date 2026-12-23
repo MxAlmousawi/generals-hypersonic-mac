@@ -509,7 +509,10 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 				{
 					DEBUG_CRASH( ("[LINE: %d - FILE: '%s'] Unknown block '%s'",
 														 getLineNum(), getFilename().str(), token ) );
-					throw INI_UNKNOWN_TOKEN;
+					// Hypersonic @bugfix (D-334) the crash box names the file (was "Uncaught Exception during initialization")
+					char buff[1024];
+					snprintf(buff, ARRAY_SIZE(buff), "Unknown block '%s' in INI file '%s' (line %u)\n", token, m_filename.str(), (unsigned)getLineNum());
+					throw INIException(buff);
 				}
 
 			}

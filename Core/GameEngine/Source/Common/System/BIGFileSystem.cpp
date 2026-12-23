@@ -965,6 +965,15 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 				strstr(subPath, "\\ZH_Generals\\") != nullptr) {
 				continue;
 			}
+
+			// Hypersonic @bugfix (D-334) archives in the other subfolders of the Zero Hour folder belong to other mods
+			// (GenLauncher keeps them there). The base game's archives are loaded by loadBaseGeneralsAssetsForZH.
+			while (subPath[0] == '.' && (subPath[1] == '/' || subPath[1] == '\\'))
+				subPath += 2;
+			if (strpbrk(subPath, "/\\") != nullptr) {
+				fprintf(stderr, "[BIG] Skipping an archive of another mod: %s\n", filename.str());
+				continue;
+			}
 		}
 #endif
 

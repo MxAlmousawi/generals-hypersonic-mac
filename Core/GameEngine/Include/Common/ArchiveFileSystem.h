@@ -165,6 +165,8 @@ public:
 	// Hypersonic @feature (D-134) TRUE when the first archive providing this file is a -mod archive: such a file
 	// beats a loose file of the game folder (FileSystem::openFile), so the mod copies nothing into the game folder.
 	Bool isFileInModArchive(const Char *filename) const;
+	// Hypersonic @bugfix (D-334) TRUE when a -mod archive is loaded
+	Bool hasModArchives() const { return !m_modArchives.empty(); }
 
 	ArchivedDirectoryInfo* friend_getArchivedDirectoryInfo(const Char* directory);
 	ArchiveFile*			friend_getArchiveFile(const AsciiString& filename) const { return getArchiveFile(filename); }

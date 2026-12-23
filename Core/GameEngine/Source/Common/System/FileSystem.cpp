@@ -193,6 +193,24 @@ void		FileSystem::update()
 // FileSystem::reset
 //============================================================================
 
+// Hypersonic @bugfix (D-334) With a -mod archive, a loose file of the game folder's Data\INI does not count: retail ships
+// none there, so it belongs to another mod (stops our start, and would change the INI checksum online). Only relative
+// paths, so the user data folder is not affected.
+static Bool isForeignLooseINI( const Char *filename )
+{
+	static const Char prefix[] = "data\\ini\\";
+	if ( filename == nullptr || TheArchiveFileSystem == nullptr || !TheArchiveFileSystem->hasModArchives() )
+		return FALSE;
+	if ( filename[0] == '.' && isPathSeparator(filename[1]) )
+		filename += 2;
+	for ( Int i = 0; prefix[i] != 0; ++i )
+	{
+		if ( (Char)toPathKeyChar(filename[i]) != prefix[i] )
+			return FALSE;
+	}
+	return TRUE;
+}
+
 // Hypersonic @feature (D-134) loadMods adds an archive after files were probed: drop the cached answers
 void FileSystem::clearFileExistenceCache()
 {
@@ -254,7 +272,8 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 			return file;
 	}
 
-	if ( TheLocalFileSystem != nullptr )
+	const Bool readOnly = (access & (File::WRITE | File::APPEND | File::CREATE | File::TRUNCATE)) == 0;
+	if ( TheLocalFileSystem != nullptr && !(readOnly && isForeignLooseINI( filename )) )	// D-334
 	{
 		if (remainingInstance != 0)
 		{
@@ -348,7 +367,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 		remainingInstance -= modArchiveCount;
 	}
 
-	if (TheLocalFileSystem->doesFileExist(filename))
+	if (!isForeignLooseINI(filename) && TheLocalFileSystem->doesFileExist(filename))	// D-334
 	{
 		if (remainingInstance == 0)
 		{
@@ -394,7 +413,11 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 void FileSystem::getFileListInDirectory(const AsciiString& directory, const AsciiString& searchName, FilenameList &filenameList, Bool searchSubdirectories) const
 {
 	USE_PERF_TIMER(FileSystem)
-	TheLocalFileSystem->getFileListInDirectory(AsciiString::TheEmptyString, directory, searchName, filenameList, searchSubdirectories);
+	// Hypersonic (D-334) the "\\" is there when the caller left it out: Data\INI itself is skipped too
+	AsciiString withSeparator = directory;
+	withSeparator.concat('\\');
+	if (!isForeignLooseINI(withSeparator.str()))
+		TheLocalFileSystem->getFileListInDirectory(AsciiString::TheEmptyString, directory, searchName, filenameList, searchSubdirectories);
 	TheArchiveFileSystem->getFileListInDirectory(AsciiString::TheEmptyString, directory, searchName, filenameList, searchSubdirectories);
 }
 
@@ -434,7 +457,7 @@ Bool FileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo, Fi
 		remainingInstance -= modArchiveCount;
 	}
 
-	if (TheLocalFileSystem->getFileInfo(filename, fileInfo)) {
+	if (!isForeignLooseINI(filename.str()) && TheLocalFileSystem->getFileInfo(filename, fileInfo)) {	// D-334
 		if (remainingInstance == 0) {
 			return TRUE;
 		}
