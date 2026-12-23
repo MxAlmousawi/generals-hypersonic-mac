@@ -5311,7 +5311,7 @@ static Object *findIranMunitionTargetAnyEnemy( Player *iran, Object *site, Speci
 //    with the next defenses near the anchor, then buildings near it. The home guards (Base SAM, Home Defense teams) are
 //    not the push, and an anchor within IRAN_BREACH_HOME_CLEAR of Iran's base centre never starts a volley.
 //  * Missile salvo: the highest-priority target (superweapon > airfield with parked aircraft > vehicle factory > money
-//    building; then value, then object-list order) that the fewest loaded missiles (at most IRAN_MISSILE_MAX_SALVO with
+//    building; then value, then object-list order) that the fewest loaded missiles (at most IRAN_MISSILE_MAX_SALVO, superweapons more, with
 //    what is already on its way; superweapons at least 2) are expected to destroy, counting scatter but no
 //    interception. A building that leaves a rebuild hole (GLA) needs the hole's health too, at least 2 missiles, and
 //    the hole missiles start IRAN_HOLE_DELAY_SECONDS later so they land after the building died. Fattah only at a
@@ -5329,7 +5329,10 @@ static const Real IRAN_HOLE_DELAY_SECONDS = 6.0f;		///< TEL hold spread 2 s + Fa
 static const Real IRAN_BREACH_EXTRA_DEFENSES = 700.0f;	///< Hypersonic @feature (D-189) more defenses within this of the anchor
 static const Real IRAN_BREACH_EXTRA_BUILDINGS = 400.0f;	///< Hypersonic @feature (D-189) then buildings within this of the anchor
 static const Real IRAN_BREACH_HOME_CLEAR = 1200.0f;		///< Hypersonic @feature (D-189) no volley at an anchor this near Iran's base
-enum { IRAN_BREACH_MIN_ARMY = 5, IRAN_BREACH_MIN_DRONES = 6, IRAN_BREACH_TARGETS = 3, IRAN_MISSILE_MAX_SALVO = 3 };
+enum { IRAN_BREACH_MIN_ARMY = 5, IRAN_BREACH_MIN_DRONES = 6, IRAN_BREACH_TARGETS = 3 };
+// Hypersonic @balance (D-332) was 3 for every target, from when a missile did 1640-2050 damage; since D-285 it does 900-1200,
+// so a superweapon (4000 health) could never be planned: 6 for a superweapon (5, and 1 for a GLA rebuild hole), 3 for the rest
+enum { IRAN_MISSILE_MAX_SALVO = 3, IRAN_MISSILE_MAX_SALVO_SUPERWEAPON = 6 };
 // Hypersonic (owner 2026-10-20, "6/6 wins is too much" -> weaker strikes): a breach volley launches at most this many
 // drones (Arash first), the rest stay loaded for the next one; it launched every loaded drone (up to 10)
 enum { IRAN_BREACH_MAX_DRONES = 6 };
@@ -6046,7 +6049,8 @@ static Bool iranMissileSalvo( Player *iran )
 				shots[sm].m_taken = TRUE;
 				++picked;
 			}
-		if( picked + holePicked + committedCount < minimum || picked + holePicked + committedCount > IRAN_MISSILE_MAX_SALVO
+		const Int maximum = priority == 4 ? IRAN_MISSILE_MAX_SALVO_SUPERWEAPON : IRAN_MISSILE_MAX_SALVO;
+		if( picked + holePicked + committedCount < minimum || picked + holePicked + committedCount > maximum
 			|| picked + holePicked == 0 )
 			continue;
 

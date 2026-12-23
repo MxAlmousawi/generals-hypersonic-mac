@@ -133,6 +133,9 @@ protected:
 	Real m_iranRoadY[IRAN_ROAD_MAX_POINTS];
 	Int m_iranRoadCount;					// -1: this order's road not looked for yet
 	Coord3D m_iranRoadEnemy;
+	// Hypersonic @balance (D-333) the Medium Iran AI saves for a waiting building order before it buys more units
+	Bool isIranSavingForBuilding(const ThingTemplate *unit) const;
+	Bool m_iranBuildingWaits;			// not saved: set again within 2 s by processBaseBuilding
 
 protected:
 	Int m_curFrontBaseDefense; // First is 0.

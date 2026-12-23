@@ -86,6 +86,7 @@ m_currentEnemy(nullptr)
 {
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 	m_iranRoadCount = 0;
+	m_iranBuildingWaits = FALSE;
 	p->setCanBuildUnits(true); // turn on ai production by default.
 }
 
@@ -104,6 +105,7 @@ void AISkirmishPlayer::processBaseBuilding()
 	// Refresh base buildings. Scan through list, if a building is missing,
 	// rebuild it, unless it's rebuild count is zero.
 	//
+	m_iranBuildingWaits = FALSE;	// Hypersonic (D-333)
 	if (m_readyToBuildStructure)
 	{
 		const ThingTemplate *bldgPlan=nullptr;
@@ -268,6 +270,14 @@ void AISkirmishPlayer::processBaseBuilding()
 #ifdef USE_DOZER
 			// dozer-construct the building
 			bldg = buildStructureWithDozer(bldgPlan, bldgInfo);
+			// Hypersonic @balance (D-333) only the money is missing: isIranSavingForBuilding holds back new units
+			m_iranBuildingWaits = bldg == nullptr && m_player->getSide() == "Iran" && getAIDifficulty() == DIFFICULTY_NORMAL
+				&& m_player->getMoney()->countMoney() < (UnsignedInt)bldgPlan->calcCostToBuild(m_player);
+			// Hypersonic (D-333) test harness only: what the building order at the front waits for
+			if (TheHypersonicScenario != nullptr && (bldg != nullptr || TheGameLogic->getFrame() % (LOGICFRAMES_PER_SECOND*20) < 2*LOGICFRAMES_PER_SECOND))
+				TheHypersonicScenario->noteAI("AI BASE %s %s %s at %.0f %.0f money %u of %d dozer %d", TheHypersonicScenario->sideLabel(m_player),
+					bldg != nullptr ? "started" : "WAITS", bldgPlan->getName().str(), bldgInfo->getLocation()->x, bldgInfo->getLocation()->y,
+					m_player->getMoney()->countMoney(), bldgPlan->calcCostToBuild(m_player), findDozer(bldgInfo->getLocation()) != nullptr ? 1 : 0);
 			// store the object with the build order
 			if (bldg)
 			{
@@ -333,6 +343,21 @@ void AISkirmishPlayer::onUnitProduced( Object *factory, Object *unit )
 	AIPlayer::onUnitProduced(factory, unit);
 }
 
+//-------------------------------------------------------------------------------------------------
+// Hypersonic @balance (D-333) The Medium Iran AI bought a unit as soon as it could pay for one, so its money never
+// reached the price of a building: one War Factory, one Power Plant and no launch facility in 40 minutes. While a
+// building order waits for money it starts no units for IRAN_SAVE_SECONDS of every IRAN_SAVE_CYCLE seconds. Dozers and
+// supply trucks are never held back. Synced logic only.
+//-------------------------------------------------------------------------------------------------
+Bool AISkirmishPlayer::isIranSavingForBuilding(const ThingTemplate *unit) const
+{
+	static const UnsignedInt IRAN_SAVE_CYCLE = 90;
+	static const UnsignedInt IRAN_SAVE_SECONDS = 60;
+	if (!m_iranBuildingWaits || unit == nullptr || unit->isKindOf(KINDOF_DOZER) || unit->isKindOf(KINDOF_HARVESTER))
+		return FALSE;
+	return (TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND) % IRAN_SAVE_CYCLE < IRAN_SAVE_SECONDS;
+}
+
 /**
  * Search the computer player's buildings for one that can build the given request
  * and start training the unit.
@@ -341,6 +366,8 @@ void AISkirmishPlayer::onUnitProduced( Object *factory, Object *unit )
  */
 Bool AISkirmishPlayer::startTraining( WorkOrder *order, Bool busyOK, AsciiString teamName)
 {
+	if (isIranSavingForBuilding(order->m_thing))	// Hypersonic (D-333)
+		return FALSE;
 	Object *factory = findFactory(order->m_thing, busyOK);
 	if( factory )
 	{
