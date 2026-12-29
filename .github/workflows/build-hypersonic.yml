@@ -1,5 +1,6 @@
 # Generals Hypersonic (D-310): Zero Hour only. Based on GeneralsX's build-linux.yml / build-macos.yml (1.5.1).
-#   linux: compile check of the engine (cheap; catches clang/64-bit errors before the macOS job)
+#   linux: compile check of the engine (cheap; catches clang/64-bit errors before the macOS job) and the Linux package,
+#     GeneralsHypersonic-linux-x86_64.AppImage and .tar.gz
 #   macos: Apple Silicon build, "Generals Hypersonic.app" with the mod inside, ad-hoc signed, checked, zipped
 # The mod comes from a draft release asset of this repository (a zip with Hypersonic.big, Install_Final.bmp and
 # mod_version.txt), uploaded by the main repository's `python tools/hypersonic.py mac`, which passes its id here.
@@ -18,7 +19,7 @@ on:
         required: false
         default: ""
       linux:
-        description: "Run the Linux compile check"
+        description: "Run the Linux compile check and package"
         type: boolean
         default: true
       macos:
@@ -36,6 +37,7 @@ on:
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
       - 'vcpkg.json'
+      - 'scripts/build/linux/**'
       - 'scripts/build/macos/**'
       - 'resources/**'
       - 'assets/**'
@@ -54,6 +56,8 @@ jobs:
     if: github.event_name == 'push' || inputs.linux
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write   # read the draft release asset that carries the mod
     env:
       PRESET: linux64-deploy
     steps:
@@ -90,7 +94,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
             libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
             libdbus-1-dev libibus-1.0-dev libudev-dev libthai-dev libpipewire-0.3-dev libwayland-dev \
-            libdecor-0-dev liburing-dev libvulkan-dev
+            libdecor-0-dev liburing-dev libvulkan-dev libshaderc-dev
 
       - name: Bootstrap vcpkg
         run: |
@@ -145,6 +149,46 @@ jobs:
         run: |
           file "build/${PRESET}/GeneralsMD/GeneralsXZH"
           ls -lh "build/${PRESET}/GeneralsMD/GeneralsXZH"
+
+      - name: Fetch the mod (draft release asset)
+        if: github.event_name == 'workflow_dispatch' && inputs.mod_asset_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.mod_asset_id }}
+        run: |
+          mkdir -p hypersonic-mod
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/octet-stream" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" -o hypersonic-mod.zip
+          unzip -o hypersonic-mod.zip -d hypersonic-mod
+          ls -l hypersonic-mod
+          test -f hypersonic-mod/Hypersonic.big
+          echo "HYPERSONIC_MOD_DIR=${GITHUB_WORKSPACE}/hypersonic-mod" >> "$GITHUB_ENV"
+          echo "HYPERSONIC_REQUIRE_MOD=1" >> "$GITHUB_ENV"
+          echo "MOD_VERSION=$(cat hypersonic-mod/mod_version.txt 2>/dev/null || echo unknown)" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          set -o pipefail
+          ./scripts/build/linux/test-hypersonic-launcher.sh
+          ./scripts/build/linux/bundle-hypersonic.sh 2>&1 | tee logs/bundle_linux.log
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: GeneralsHypersonic-linux-x86_64.AppImage
+          path: GeneralsHypersonic-linux-x86_64.AppImage
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload tar.gz
+        uses: actions/upload-artifact@v7
+        with:
+          name: GeneralsHypersonic-linux-x86_64.tar.gz
+          path: GeneralsHypersonic-linux-x86_64.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Upload logs
         if: always()
