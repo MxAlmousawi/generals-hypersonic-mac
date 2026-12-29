@@ -87,6 +87,7 @@ linux-x86_64-*.tar.gz
 GeneralsX-linux-*.tar.gz
 GeneralsXZH-linux-*.tar.gz
 GeneralsHypersonic-linux-*.tar.gz
+GeneralsHypersonic-linux-*.AppImage
 
 # flatpak build files (exclude staging/build dirs but track scripts and manifests)
 .flatpak-builder/

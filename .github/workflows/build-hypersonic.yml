@@ -1,6 +1,6 @@
 # Generals Hypersonic (D-310): Zero Hour only. Based on GeneralsX's build-linux.yml / build-macos.yml (1.5.1).
 #   linux: compile check of the engine (cheap; catches clang/64-bit errors before the macOS job) and the Linux package,
-#     GeneralsHypersonic-linux-x86_64.tar.gz
+#     GeneralsHypersonic-linux-x86_64.AppImage and .tar.gz
 #   macos: Apple Silicon build, "Generals Hypersonic.app" with the mod inside, ad-hoc signed, checked, zipped
 # The mod comes from a draft release asset of this repository (a zip with Hypersonic.big, Install_Final.bmp and
 # mod_version.txt), uploaded by the main repository's `python tools/hypersonic.py mac`, which passes its id here.
@@ -172,7 +172,16 @@ jobs:
           ./scripts/build/linux/test-hypersonic-launcher.sh
           ./scripts/build/linux/bundle-hypersonic.sh 2>&1 | tee logs/bundle_linux.log
 
-      - name: Upload package
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: GeneralsHypersonic-linux-x86_64.AppImage
+          path: GeneralsHypersonic-linux-x86_64.AppImage
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload tar.gz
         uses: actions/upload-artifact@v7
         with:
           name: GeneralsHypersonic-linux-x86_64.tar.gz

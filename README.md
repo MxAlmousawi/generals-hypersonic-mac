@@ -32,10 +32,10 @@ writes into the game folders.
 
 ## Linux (experimental)
 
-The same engine runs natively on 64-bit Linux with a Vulkan driver. Unpack `GeneralsHypersonic-linux-x86_64.tar.gz`
-outside the game folder and run `./hypersonic.sh`; it finds the game in Steam, `~/GeneralsX`, `~/Games` or `~/.wine`
-(see `scripts/build/linux/how-to-install.txt`). Settings, saves and replays are in
-`~/.local/share/Generals Hypersonic/`.
+The same engine runs natively on 64-bit Linux with a Vulkan driver. Open
+`GeneralsHypersonic-linux-x86_64.AppImage`, or unpack the `.tar.gz` outside the game folder and run `./hypersonic.sh`.
+It finds the game in Steam, `~/GeneralsX`, `~/Games` or `~/.wine`, and asks for the folder otherwise (see
+`scripts/build/linux/how-to-install.txt`). Settings, saves and replays are in `~/.local/share/Generals Hypersonic/`.
 
 To build it yourself, with `VCPKG_ROOT` set and the packages from the workflow installed:
 
@@ -48,7 +48,7 @@ HYPERSONIC_MOD_DIR=/path/to/folder/with/Hypersonic.big ./scripts/build/linux/bun
 ## Building
 
 GitHub Actions (`.github/workflows/build-hypersonic.yml`): the Linux package
-(`GeneralsHypersonic-linux-x86_64.tar.gz`) and the macOS app (`macos-arm64-GeneralsHypersonic.zip`). The mod archive (`Hypersonic.big`) is added by the mod's own build tool.
+(`GeneralsHypersonic-linux-x86_64.AppImage` and `.tar.gz`) and the macOS app (`macos-arm64-GeneralsHypersonic.zip`). The mod archive (`Hypersonic.big`) is added by the mod's own build tool.
 
 ## License
 
