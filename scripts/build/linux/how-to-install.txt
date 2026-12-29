@@ -1,0 +1,16 @@
+GENERALS HYPERSONIC FOR LINUX (experimental)
+
+You need: a 64-bit PC with a Vulkan graphics driver, a distribution with glibc 2.38 or newer (for example
+Ubuntu 24.04), and your own copy of Command & Conquer Generals and
+Zero Hour (for example from Steam: install both, you do not need to start them).
+
+1. Unpack this folder anywhere. Do not put it into the game folder.
+2. Run ./hypersonic.sh (add -win to play in a window).
+
+The mod looks for your game in every Steam library, ~/GeneralsX, ~/Games and ~/.wine. If it is somewhere else,
+name both folders once:
+  CNC_GENERALS_ZH_PATH="/path/to/Zero Hour" CNC_GENERALS_PATH="/path/to/Generals" ./hypersonic.sh
+
+Settings, saves and replays are in ~/.local/share/Generals Hypersonic. To search for the game again, delete
+game_folders.txt there.
+Another mod in the same Zero Hour folder can clash with Hypersonic.
